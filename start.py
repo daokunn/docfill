@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+DocFill 文档填充工具 —— 统一启动入口（跨平台）
+================================================
+Windows / 信创Linux（麒麟、统信、深度）/ macOS 通用，一条命令启动：
+
+    python start.py
+
+启动器会自动：
+  1. 检查 Python 版本与项目完整性
+  2. 选择可用端口（默认 8765，被占用则自动顺延）
+  3. 在后台启动本地服务（仅监听 127.0.0.1，数据不出本机）
+  4. 打开系统默认浏览器进入界面
+  5. 等待期间按 Ctrl+C 可优雅停止
+
+设计目标：像专业软件一样，一个入口、一份体验，不含平台专属脚本。
+"""
+
+import os
+import sys
+import socket
+import time
+import webbrowser
+import threading
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+VERSION = "1.0.5"
+DEFAULT_PORT = int(os.environ.get("DOCELL_PORT", "8765"))
+BANNER = r"""
+   ____       _   _  ___ _   _  _____
+  |  _ \ __ _| |_(_)/ __| |_| ||_   _|_ __ ___   __ _ _ __
+  | |_) / _` | __| | \__ \ __| |  | || |_  _ \ / _` | '_ \
+  |  __/ (_| | |_| |___) | |_| |  | || | || | | (_| | | | |
+  |_|   \__,_|\__|_|____/ \__|_|  |_||_||_| |_|\__,_|_| |_|
+"""
+
+
+def _check_environment() -> bool:
+    """启动前自检：版本、核心文件、依赖。返回是否可继续。"""
+    problems = []
+    if sys.version_info < (3, 8):
+        problems.append(f"Python 版本过低（{sys.version.split()[0]}），需要 3.8 或更高")
+
+    for rel in ("webapp/server.py", "webapp/static/index.html",
+                "core/renderer.py", "core/parser.py", "config/settings.py"):
+        if not (ROOT / rel).exists():
+            problems.append(f"缺少必要文件：{rel}")
+
+    if problems:
+        print("启动自检未通过：")
+        for p in problems:
+            print("  ✗ " + p)
+        return False
+    print(f"  ✓ 环境自检通过（Python {sys.version.split()[0]}）")
+    return True
+
+
+def _port_available(port: int, host: str = "127.0.0.1") -> bool:
+    """检测端口是否可用。"""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(0.3)
+        return s.connect_ex((host, port)) != 0
+
+
+def _pick_port() -> int:
+    """选一个可用端口：默认端口被占用则顺延最多 20 个。"""
+    if _port_available(DEFAULT_PORT):
+        return DEFAULT_PORT
+    print(f"  端口 {DEFAULT_PORT} 已被占用，正在寻找可用端口…")
+    for p in range(DEFAULT_PORT + 1, DEFAULT_PORT + 21):
+        if _port_available(p):
+            return p
+    raise RuntimeError(
+        f"端口 {DEFAULT_PORT}~{DEFAULT_PORT + 20} 都被占用，"
+        f"可设置环境变量 DOCELL_PORT 指定其他端口"
+    )
+
+
+def _open_browser_later(url: str, delay: float = 1.2):
+    """服务起来后再开浏览器，避免打开过早显示连接失败。"""
+    def _open():
+        time.sleep(delay)
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass  # 无图形界面/无浏览器时静默，用户可手动打开
+    threading.Thread(target=_open, daemon=True).start()
+
+
+def _to_feature_urls(port: int) -> dict:
+    base = f"http://127.0.0.1:{port}"
+    return {"base": base, "health": base + "/api/health"}
+
+
+def main():
+    print(BANNER)
+    print(f"  DocFill 文档智能解析与批量填充工具  v{VERSION}  ·  Web 版")
+    print("=" * 62)
+    print("正在启动…")
+
+    if not _check_environment():
+        input("\n按回车键退出…")
+        sys.exit(1)
+
+    try:
+        from webapp.server import Handler, ThreadingHTTPServer, _cleanup_expired
+    except Exception as e:
+        print(f"  ✗ 加载服务失败：{type(e).__name__}: {e}")
+        input("\n按回车键退出…")
+        sys.exit(1)
+
+    try:
+        port = _pick_port()
+    except RuntimeError as e:
+        print("  ✗ " + str(e))
+        input("\n按回车键退出…")
+        sys.exit(1)
+
+    host = "127.0.0.1"
+    _cleanup_expired()
+    try:
+        server = ThreadingHTTPServer((host, port), Handler)
+    except OSError as e:
+        print(f"  ✗ 无法绑定 {host}:{port} —— {e}")
+        input("\n按回车键退出…")
+        sys.exit(1)
+
+    urls = _to_feature_urls(port)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    print()
+    print("  " + "=" * 58)
+    print(f"  ✓ 服务已就绪：{urls['base']}")
+    print("  ✓ 浏览器将自动打开；若未打开，请手动复制上面的地址")
+    print("  ✓ 所有数据仅在本机处理，不会上传到任何服务器")
+    print("  " + "=" * 58)
+    print("  按 Ctrl+C 停止服务")
+    print()
+
+    _open_browser_later(urls["base"])
+
+    try:
+        while True:
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        print("\n正在停止服务…")
+        server.shutdown()
+        server.server_close()
+        print("已停止，再见。")
+
+
+if __name__ == "__main__":
+    main()
