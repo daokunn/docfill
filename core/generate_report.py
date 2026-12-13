@@ -29,6 +29,7 @@ class GenerateReport:
     ledger_error: str = ""
     ledger_unmatched: List[str] = field(default_factory=list)
     ledger_note: str = ""
+    ledger_path: str = ""          # 台账文件完整路径（供结果窗展示/打开）
     output_dir: str = ""
     people_count: int = 0
 

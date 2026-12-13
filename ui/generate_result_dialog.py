@@ -7,6 +7,7 @@
 只在结果里报告，不改变任何生成行为；"重试追加"通过回调交给调用方执行。
 """
 
+import os
 from typing import Callable, List, Optional
 
 from PySide6.QtCore import Qt
@@ -95,6 +96,12 @@ class GenerateResultDialog(QDialog):
         btn_open.setEnabled(bool(self.report.output_dir))
         row.addWidget(btn_open)
 
+        if getattr(self.report, "ledger_path", ""):
+            btn_ledger = QPushButton("打开台账")
+            btn_ledger.setToolTip(self.report.ledger_path)
+            btn_ledger.clicked.connect(self._on_open_ledger)
+            row.addWidget(btn_ledger)
+
         btn_close = QPushButton("关闭")
         btn_close.setObjectName("primary")
         btn_close.clicked.connect(self.accept)
@@ -147,6 +154,29 @@ class GenerateResultDialog(QDialog):
             path.setWordWrap(True)
             path.setStyleSheet(f"color:{self._muted}; padding:4px;")
             self.detail_layout.addWidget(path)
+
+        # 台账位置醒目标注：用户反馈“不知道清单生成到哪里”，这里明确给出完整路径
+        ledger_path = getattr(report, "ledger_path", "")
+        if ledger_path:
+            ledger_box = QFrame()
+            ledger_box.setStyleSheet(
+                f"QFrame{{background:{self._surface}; border:1px dashed {self._good};"
+                f" border-radius:6px;}}")
+            lb = QVBoxLayout(ledger_box)
+            title = QLabel("<b style='color:" + self._good + ";'>移交清单台账位置</b>")
+            lb.addWidget(title)
+            value = QLabel(ledger_path)
+            value.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            value.setWordWrap(True)
+            value.setStyleSheet(f"color:{self._text}; padding:2px;")
+            lb.addWidget(value)
+            if os.path.exists(ledger_path):
+                hint = QLabel("（台账已生成/更新，点底部【打开台账】查看）")
+            else:
+                hint = QLabel("（本次没有新增移交记录时，台账文件可能还没创建）")
+            hint.setStyleSheet(f"color:{self._muted}; font-size:9pt;")
+            lb.addWidget(hint)
+            self.detail_layout.addWidget(ledger_box)
 
         if report.gen_failures:
             lines = [f"{i.name}：{i.error}" for i in report.gen_failures]
@@ -211,3 +241,14 @@ class GenerateResultDialog(QDialog):
     def _on_open_output(self) -> None:
         if self.on_open_output:
             self.on_open_output()
+
+    def _on_open_ledger(self) -> None:
+        path = getattr(self.report, "ledger_path", "")
+        if not path:
+            return
+        from core.platform_open import open_file
+        if not os.path.exists(path):
+            QMessageBox.information(self, "台账还没生成", f"台账文件还不存在：\n{path}")
+            return
+        if not open_file(path):
+            QMessageBox.information(self, "台账位置", f"台账文件在：\n{path}")

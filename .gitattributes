@@ -8,6 +8,7 @@
 *.toml text
 *.txt text
 *.spec text
+*.bat text eol=crlf
 
 *.docx binary
 *.xlsx binary

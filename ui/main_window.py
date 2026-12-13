@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QListWidget, QListWidgetItem, QTableWidget, QTableWidgetItem,
     QPushButton, QLabel, QFileDialog, QMessageBox, QTextEdit, QTextBrowser,
     QHeaderView, QComboBox, QLineEdit, QInputDialog, QAbstractItemView,
-    QGroupBox, QFormLayout, QDialog, QDialogButtonBox, QCheckBox,
+    QGroupBox, QFormLayout, QDialog, QDialogButtonBox, QCheckBox, QColorDialog,
     QProgressDialog, QScrollArea, QFrame, QSizePolicy, QTabWidget,
 )
 from PySide6.QtGui import QShortcut, QKeySequence, QColor, QIcon, QFont
@@ -38,7 +38,7 @@ from core.scanner import (
 )
 from core.variable_manager import VariableManager
 from core.variable_groups import group_of
-from core.renderer import render_document, RenderError
+from core.renderer import render_document, RenderError, normalize_highlight_color
 from core.preflight import collect_empty_variables
 from core.date_format import (
     DATE_FORMAT_PRESETS,
@@ -87,6 +87,8 @@ class MainWindow(QMainWindow):
                 self.settings.set("variable_order", "smart")
             self.settings.set("order_migrated", True)
         self.output_mgr = OutputManager()                   # 输出管理器
+        self._output_mode_override: str = ""                # 本次输出形态手动覆盖：""=跟随配置 / flat / folder
+        self._last_log_path: str = ""                       # 最近一批日志文件路径（查看日志用）
         self.businesses: List[BusinessInfo] = []            # 扫描到的业务列表
         self.current_business: Optional[BusinessInfo] = None  # 当前选中的业务
         self.vm: Optional[VariableManager] = None           # 当前业务的变量管理器
@@ -99,6 +101,7 @@ class MainWindow(QMainWindow):
         self._generated_auto_business = ""
         self._manual_numbers: Dict[str, str] = {}             # 单人模式手工改的编号
         self._roster_window = None                            # 批量窗口（复用，避免多开不同步）
+        self._legacy_convert_warned: set = set()              # 已弹过提示的老模板，避免反复打扰
 
         self._build_ui()
         self._restore_window_geometry()
@@ -128,19 +131,29 @@ class MainWindow(QMainWindow):
         self.lbl_template.setMinimumWidth(120)
         self.lbl_template.setTextInteractionFlags(Qt.TextSelectableByMouse)
         path_bar.addWidget(self.lbl_template, 2)
-        caption_o = QLabel("输出")
+        caption_o = QLabel("输出位置")
         caption_o.setObjectName("caption")
         path_bar.addWidget(caption_o)
         self.lbl_output = QLabel("(未设置)")
         self.lbl_output.setObjectName("pathValue")
         self.lbl_output.setMinimumWidth(100)
         self.lbl_output.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        # 输出位置醒目标注：加粗描边，让用户生成前一眼看到文件存哪，避免事后搬家
+        self.lbl_output.setStyleSheet(
+            "color:#b45309; font-weight:bold; padding:2px 6px; "
+            "border:1px solid #f59e0b; border-radius:5px; background:#fffbeb;")
+        self.lbl_output.setToolTip("生成的文件会存到这里，请先确认位置是否正确")
         path_bar.addWidget(self.lbl_output, 1)
         btn_dir = QPushButton("目录设置…")
         btn_dir.setObjectName("ghost")
         btn_dir.setToolTip("一次设置模板目录、输出目录和重名策略")
         btn_dir.clicked.connect(self._on_directory_settings)
         path_bar.addWidget(btn_dir)
+        btn_convert = QPushButton("转换老模板…")
+        btn_convert.setObjectName("ghost")
+        btn_convert.setToolTip("把老的 .doc/.xls 模板转成新格式，原文件保留")
+        btn_convert.clicked.connect(self._on_legacy_convert)
+        path_bar.addWidget(btn_convert)
         btn_tutorial = QPushButton("教程")
         btn_tutorial.setObjectName("ghost")
         btn_tutorial.setToolTip("查看三步上手教程")
@@ -210,7 +223,7 @@ class MainWindow(QMainWindow):
         var_header.addWidget(var_step)
         var_header.addStretch()
         right_layout.addLayout(var_header)
-        var_hint = QLabel("单击“值”列编辑，编辑行放大高亮；右键可复制整行/整列")
+        var_hint = QLabel("单击“值”列编辑，双击“变量名”即可复制；右键可复制变量名/整行/整列")
         var_hint.setObjectName("sectionHint")
         right_layout.addWidget(var_hint)
         self.var_table = VariableTableWidget(0, 5)
@@ -244,6 +257,7 @@ class MainWindow(QMainWindow):
         self._inline_delegate.moveRequested.connect(self._on_inline_move)
         self._inline_states = {}
         self.var_table.itemChanged.connect(self._on_var_item_changed)
+        self.var_table.cellDoubleClicked.connect(self._on_var_cell_double_clicked)
         self.var_table.bulk_paste.connect(self._on_values_pasted)
         self.var_table.row_dropped.connect(self._on_variable_row_dropped)
         # 拖拽之外的可靠兜底：右键上移/下移
@@ -365,6 +379,11 @@ class MainWindow(QMainWindow):
         self.btn_fix_number.clicked.connect(self._on_fix_number)
         self.btn_fix_number.hide()
         footer.addWidget(self.btn_fix_number)
+        self.btn_view_log = QPushButton("查看日志")
+        self.btn_view_log.setObjectName("ghost")
+        self.btn_view_log.setToolTip("打开最近一批的生成日志（给工程师排查用，平时不用点）")
+        self.btn_view_log.clicked.connect(self._on_view_log)
+        footer.addWidget(self.btn_view_log)
         self.btn_log = QPushButton("日志")
         self.btn_log.setObjectName("ghost")
         self.btn_log.setCheckable(True)
@@ -531,6 +550,91 @@ class MainWindow(QMainWindow):
 
     # ---------- 业务扫描 ----------
 
+    def _on_legacy_convert(self) -> None:
+        """把老格式模板转成新格式，成功后自动重新扫描。"""
+        root = self.settings.template_root_dir
+        if not root or not os.path.isdir(root):
+            QMessageBox.information(self, "提示", "请先在【目录设置…】里设置模板根目录。")
+            return
+        from ui.legacy_convert_dialog import LegacyConvertDialog
+        dialog = LegacyConvertDialog(root, self)
+        dialog.exec()
+        if dialog.converted_count > 0:
+            self._scan_businesses()
+            self._log(f"老模板转换完成：新增 {dialog.converted_count} 个新格式模板，已重新扫描")
+
+    def _auto_convert_legacy_templates(self, root: str) -> int:
+        """扫描前自动把 .doc/.xls 转成 .docx/.xlsx（目标已存在则跳过）。
+
+        全自动，无需用户手动点【转换老模板】。转换失败时：
+        - 逐个写明是哪个模板、什么原因（写界面日志 + 落盘到 logs/）；
+        - 每组失败只弹一次提示（去重，不反复打扰）；
+        - 明确告诉用户“不影响其他模板使用”，绝不阻断扫描/生成。
+        返回本次新增转换的文件数。
+        """
+        if not self.settings.get("auto_convert_legacy", True):
+            return 0
+        try:
+            from core.legacy_converter import scan_legacy_templates, convert_all
+            items = [
+                item for item in scan_legacy_templates(root)
+                if not item.target_exists and not os.path.exists(item.target)
+            ]
+            if not items:
+                return 0
+            outcomes = convert_all(items)  # 永不抛异常
+            converted = sum(1 for o in outcomes if o.ok)
+            if converted:
+                self._log(f"已自动转换 {converted} 个老格式模板（.doc/.xls → .docx/.xlsx）")
+
+            failed = [o for o in outcomes if not o.ok]
+            if failed:
+                # 1) 逐条明细写界面日志
+                self._log(f"[老模板转换] {len(failed)} 个未能转换（不影响其他模板使用）：")
+                for o in failed:
+                    self._log(f"  · {os.path.basename(o.source)}：{o.message}")
+                # 2) 落盘到日志目录，方便事后查看
+                self._write_conversion_log(root, failed)
+                # 3) 弹一次提示（同一批失败只提示一次，去重）
+                self._notify_legacy_conversion_failure(failed)
+            return converted
+        except Exception as exc:
+            # 兜底：转换环节任何意外都只记日志，绝不影响扫描与后续使用
+            self._log(f"[自动转换] 已跳过，不影响使用：{exc}")
+            return 0
+
+    def _write_conversion_log(self, root: str, failed) -> None:
+        """把老模板转换失败明细落盘到 logs/，便于事后查看。"""
+        try:
+            from datetime import datetime
+            log_dir = self.output_mgr._log_directory()
+            os.makedirs(log_dir, exist_ok=True)
+            path = os.path.join(log_dir, "老模板转换日志.log")
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(f"\n===== {datetime.now():%Y-%m-%d %H:%M:%S} 模板根目录：{root} =====\n")
+                for o in failed:
+                    fh.write(f"失败：{o.source}\n  原因：{o.message}\n")
+        except Exception:
+            pass  # 写日志失败也不影响使用
+
+    def _notify_legacy_conversion_failure(self, failed) -> None:
+        """同一批失败只弹一次提示，避免每次扫描都打扰用户。"""
+        try:
+            from PySide6.QtWidgets import QMessageBox
+            # 用“失败原因集合”做指纹：原因没变就不再弹
+            reasons = tuple(sorted({o.message for o in failed}))
+            if reasons in self._legacy_convert_warned:
+                return
+            self._legacy_convert_warned.add(reasons)
+            names = "\n".join(f"· {os.path.basename(o.source)}：{o.message}" for o in failed)
+            QMessageBox.information(
+                self, "老模板未能自动转换",
+                f"以下 {len(failed)} 个老模板没能自动转成新格式：\n\n{names}\n\n"
+                "这不影响其他模板正常使用，您仍可继续填充、生成。"
+                "详细原因已记到日志（右下角【日志】或 logs/老模板转换日志.log）。")
+        except Exception:
+            pass  # 提示失败也不影响使用
+
     def _scan_businesses(self) -> None:
         """扫描模板根目录，刷新业务列表"""
         self.biz_list.clear()
@@ -540,6 +644,9 @@ class MainWindow(QMainWindow):
             self.biz_count_label.setText("0")
             self._log("模板根目录未设置或不存在")
             return
+        # 遇到不支持的老格式先自动转新格式，再扫描（用户无需手动点转换）
+        if self._auto_convert_legacy_templates(root):
+            pass  # 转换后继续用同一 root 重新扫描
         self.businesses = scan_businesses(root)
         # 最近用过的业务排前面，业务多时不用每次从头找
         from core.scanner import sort_businesses_by_recency
@@ -898,6 +1005,17 @@ class MainWindow(QMainWindow):
         self.settings.set("custom_variable_order", all_orders)
         self.settings.set("variable_order", "custom")
 
+    def _on_var_cell_double_clicked(self, row: int, column: int) -> None:
+        """双击变量名列=复制变量名到剪贴板（单人模式也要能复制变量名）。"""
+        if column != 0:
+            return
+        item = self.var_table.item(row, 0)
+        if not item or not item.text():
+            return
+        from ui.table_copy import copy_text
+        copy_text(item.text())
+        self._log(f"已复制变量名：{item.text()}")
+
     def _on_var_table_menu(self, pos) -> None:
         """变量行右键：上移/下移/置顶/置底（拖拽不灵时的稳妥方式）。"""
         if not self.vm:
@@ -912,6 +1030,7 @@ class MainWindow(QMainWindow):
         from ui.table_copy import copy_table
         column = self.var_table.columnAt(pos.x())
         menu = QMenu(self)
+        act_copy_name = menu.addAction("复制变量名")
         act_copy_row = menu.addAction("复制整行")
         act_copy_cell = menu.addAction("复制当前单元格")
         act_copy_col = menu.addAction("复制整列")
@@ -922,6 +1041,11 @@ class MainWindow(QMainWindow):
         act_bottom = menu.addAction("移到最后")
         chosen = menu.exec(self.var_table.viewport().mapToGlobal(pos))
         if chosen is None:
+            return
+        if chosen == act_copy_name:
+            from ui.table_copy import copy_text
+            copy_text(name_item.text())
+            self._log(f"已复制变量名：{name_item.text()}")
             return
         if chosen == act_copy_row:
             copy_table(self.var_table, "row", row=row)
@@ -1485,10 +1609,12 @@ class MainWindow(QMainWindow):
         all_issues = []
         from core.generate_report import GenerateReport
         merged = GenerateReport(output_dir=self._last_output_dir or "", people_count=len(prepared))
-        for item in prepared:
+        for person_idx, item in enumerate(prepared):
             self._log(f"\n===== 开始生成第{item['index']}人：{item['name']} =====")
             self._log(f"输出目录：{item['folder']}")
-            s, f = self._generate_for_variables(item["resolved"])
+            # 多人属于同一批次：第一人建日志，后续复用，避免一人一个日志文件
+            s, f = self._generate_for_variables(
+                item["resolved"], reuse_batch=(person_idx > 0))
             total_success += s
             total_fail += f
             # 每人生成后把自己的条目并入总报告，结果窗一屏看全
@@ -1516,6 +1642,7 @@ class MainWindow(QMainWindow):
 
         merged.validation_issues = all_issues
         merged.output_dir = self._last_output_dir or merged.output_dir
+        merged.ledger_path = self._ledger_path_for(merged.output_dir)
         self._last_report = merged
         self._last_validation_issues = all_issues
 
@@ -2142,7 +2269,18 @@ class MainWindow(QMainWindow):
                 self, "无法打开目录",
                 open_folder_error_hint(self._last_output_dir))
 
-    def _generate_for_variables(self, resolved: Dict[str, str]) -> Tuple[int, int]:
+    def _ledger_path_for(self, output_dir: str) -> str:
+        """算出本次台账文件的完整路径（供结果窗提示与打开）。"""
+        if not output_dir or not self.current_business:
+            return ""
+        try:
+            from output.handover_ledger import ledger_path
+            return ledger_path(output_dir, self.current_business.name)
+        except Exception:
+            return ""
+
+    def _generate_for_variables(self, resolved: Dict[str, str],
+                                reuse_batch: bool = False) -> Tuple[int, int]:
         """
         根据解析后的变量字典生成当前业务的所有文档。
         :return: (成功数, 失败数)
@@ -2152,19 +2290,55 @@ class MainWindow(QMainWindow):
         from core.generate_report import GenerateReport
         report = GenerateReport(output_dir=self.output_mgr.output_root_dir if hasattr(self.output_mgr, "output_root_dir") else "")
         self._last_report = report
+
+        templates = self.current_business.templates
+        usable = [t for t in templates if not t.error]
+        # 输出形态：手动覆盖优先，否则按配置（auto=单模板出文件/多模板出文件夹）
+        if self._output_mode_override in ("flat", "folder"):
+            mode = self._output_mode_override
+        else:
+            mode = self.output_mgr.effective_output_mode(self.current_business.name, len(usable))
+        flat = mode == "flat"
+
+        # 只出文件 + 多模板：文件名若不含区分变量，容易互相覆盖，生成前提示确认
+        if flat and len(usable) > 1 and self.settings.get("flat_output_confirm", True):
+            name_tpl = self.settings.filename_template(self.current_business.name)
+            distinguishing = "{{" in name_tpl or "${" in name_tpl
+            if not distinguishing:
+                box = QMessageBox(self)
+                box.setWindowTitle("只输出文件，可能互相覆盖")
+                box.setText(
+                    f"当前业务有 {len(usable)} 个模板，且选择了“只输出文件”。\n\n"
+                    "如果没有设置带变量的文件名（如 {{姓名}}-{{模板名}}），"
+                    "多个模板会共用一个文件名，后面的会覆盖前面的。\n\n"
+                    "建议：① 改用“输出文件夹”；或 ② 在设置里配置文件名模板。")
+                btn_folder = box.addButton("改用输出文件夹", QMessageBox.YesRole)
+                btn_continue = box.addButton("仍然只出文件", QMessageBox.NoRole)
+                btn_cancel = box.addButton("取消生成", QMessageBox.RejectRole)
+                box.setDefaultButton(btn_folder)
+                box.exec()
+                clicked = box.clickedButton()
+                if clicked == btn_cancel:
+                    return 0, 0
+                if clicked == btn_folder:
+                    flat = False
+
         try:
-            output_dir = self.output_mgr.get_output_dir(self.current_business.name, resolved)
+            output_dir = self.output_mgr.get_output_dir(self.current_business.name, resolved, flat=flat)
             self._last_output_dir = output_dir  # 记录供打开目录
             report.output_dir = output_dir
+            report.ledger_path = self._ledger_path_for(output_dir)
         except OutputError as e:
             QMessageBox.critical(self, "输出错误", str(e))
             report.ledger_error = str(e)
             return 0, 0
 
+        # 日志按批次写入程序目录 logs/，不再污染输出目录；顺手清理旧日志
+        if not reuse_batch:
+            self._last_log_path = self.output_mgr.start_batch(self.current_business.name)
+            self.output_mgr.cleanup_logs()
         logger = self.output_mgr.get_logger(output_dir)
-        logger.info(f"===== 开始生成业务：{self.current_business.name} =====")
-
-        templates = self.current_business.templates
+        logger.info(f"开始生成业务：{self.current_business.name}；输出形态={mode}")
         progress = None
         if len(templates) >= 4:
             progress = QProgressDialog("正在生成文档...", "取消", 0, len(templates), self)
@@ -2172,6 +2346,11 @@ class MainWindow(QMainWindow):
             progress.setWindowModality(Qt.WindowModal)
             progress.setMinimumDuration(300)
             progress.setValue(0)
+
+        highlight_color = None
+        if self.settings.get("highlight_filled", True):
+            highlight_color = normalize_highlight_color(
+                self.settings.get("highlight_color", "FF0000"))
 
         success, fail = 0, 0
         cancelled = False
@@ -2191,7 +2370,9 @@ class MainWindow(QMainWindow):
                 report.add_item(tmpl.name, error=tmpl.error, kind="generate")
                 fail += 1
                 continue
-            out_path = self.output_mgr.resolve_output_path(tmpl.rel_path, output_dir, resolved)
+            out_path = self.output_mgr.resolve_output_path(
+                tmpl.rel_path, output_dir, resolved,
+                business_name=self.current_business.name)
             if not out_path:
                 self._log(f"[跳过] {tmpl.name}：文件已存在")
                 logger.info(f"跳过（已存在）：{tmpl.name}")
@@ -2204,6 +2385,7 @@ class MainWindow(QMainWindow):
                     resolved,
                     shrink_overflow_font=bool(self.settings.get("shrink_overflow_font", True)),
                     layout_log=layout_log,
+                    highlight_color=highlight_color,
                 )
                 self._log(f"[成功] {tmpl.name} -> {os.path.basename(out_path)}")
                 for msg in layout_log:
@@ -2249,6 +2431,26 @@ class MainWindow(QMainWindow):
     def _log(self, msg: str) -> None:
         """向底部日志区追加一条消息"""
         self.log_text.append(msg)
+
+    def _on_view_log(self) -> None:
+        """打开最近一批的生成日志（文件存到系统默认文本程序）。"""
+        from core.platform_open import open_file
+        path = self._last_log_path
+        if not path or not os.path.exists(path):
+            # 兜底：找日志目录里最新的一份
+            log_dir = self.output_mgr._log_directory()
+            candidates = []
+            if os.path.isdir(log_dir):
+                for name in os.listdir(log_dir):
+                    if name.startswith("生成日志_") and name.endswith(".log"):
+                        candidates.append(os.path.join(log_dir, name))
+            if candidates:
+                path = max(candidates, key=os.path.getmtime)
+        if not path or not os.path.exists(path):
+            QMessageBox.information(self, "还没有日志", "还没有生成过文件，暂无日志可查看。")
+            return
+        if not open_file(path):
+            QMessageBox.information(self, "日志位置", f"日志文件在：\n{path}")
 
     # ---------- 快捷键 ----------
 
@@ -2476,6 +2678,25 @@ class SettingsDialog(QDialog):
                 note.setStyleSheet("color:#6b7280; font-size:9pt;")
                 layout.addWidget(note)
 
+        # 兼容精简版 settings（如测试桩）：缺方法时退回原始 get()
+        def filename_template_of(biz: str) -> str:
+            fn = getattr(self.settings, "filename_template", None)
+            if callable(fn):
+                try:
+                    return fn(biz) or ""
+                except TypeError:
+                    return fn() or ""
+            return self.settings.get("filename_template", "") or ""
+
+        def output_mode_of(biz: str) -> str:
+            fn = getattr(self.settings, "output_mode", None)
+            if callable(fn):
+                try:
+                    return fn(biz) or "auto"
+                except TypeError:
+                    return fn() or "auto"
+            return self.settings.get("output_mode", "auto") or "auto"
+
         # ---------- 1. 常用 ----------
         common = new_tab("常用")
         section(common, "界面主题", "点确定后全部窗口立即换色，重启后仍保持。")
@@ -2501,6 +2722,45 @@ class SettingsDialog(QDialog):
             index = 0
         self.customer_combo.setCurrentIndex(index)
         common.addWidget(self.customer_combo)
+
+        # ---- 文件名定制（v1.1）：{{变量}}-{{变量}}，走表达式引擎 ----
+        biz_name = self.business_name
+        section(common, "文件名定制（留空=用模板原文件名）",
+                "可写固定文字 + {{变量}}，中间连接符随意；{{}} 里支持切片/函数，"
+                "例如 期末成绩_{{姓名}}、{{姓名}}-{{公司名}}、{{身份证号[6:14]}}_{{姓名}}")
+        self.filename_tpl_edit = QLineEdit()
+        self.filename_tpl_edit.setPlaceholderText("例如：期末成绩_{{姓名}}")
+        self.filename_tpl_edit.setText(filename_template_of(biz_name))
+        common.addWidget(self.filename_tpl_edit)
+        overrides = self.settings.get("filename_template_by_business", {}) or {}
+        has_biz_override = bool(biz_name and isinstance(overrides, dict) and biz_name in overrides)
+        self.filename_scope_checkbox = QCheckBox(
+            "只用于当前业务「" + (biz_name or "未选业务") + "」（不勾=全局默认）")
+        self.filename_scope_checkbox.setChecked(has_biz_override)
+        self.filename_scope_checkbox.setEnabled(bool(biz_name))
+        common.addWidget(self.filename_scope_checkbox)
+        scope_row = QHBoxLayout()
+        scope_row.addWidget(QLabel("恢复默认："))
+        self.btn_reset_filename = QPushButton("清空文件名模板")
+        self.btn_reset_filename.clicked.connect(lambda: self.filename_tpl_edit.setText(""))
+        scope_row.addWidget(self.btn_reset_filename)
+        scope_row.addStretch()
+        common.addLayout(scope_row)
+
+        # ---- 输出形态 ----
+        section(common, "输出形态")
+        self.output_mode_combo = QComboBox()
+        self.output_mode_combo.addItem("自动（单个模板只出文件，多个模板出文件夹）", "auto")
+        self.output_mode_combo.addItem("总是只输出文件（不建文件夹，注意防重名覆盖）", "flat")
+        self.output_mode_combo.addItem("总是输出文件夹", "folder")
+        mode_index = self.output_mode_combo.findData(output_mode_of(biz_name))
+        self.output_mode_combo.setCurrentIndex(max(mode_index, 0))
+        common.addWidget(self.output_mode_combo)
+        self.output_mode_scope_checkbox = QCheckBox("只用于当前业务（不勾=全局默认）")
+        self.output_mode_scope_checkbox.setChecked(
+            bool(biz_name and output_mode_of(biz_name) != output_mode_of("")))
+        self.output_mode_scope_checkbox.setEnabled(bool(biz_name))
+        common.addWidget(self.output_mode_scope_checkbox)
 
         common.addWidget(QLabel("变量表排序："))
         self.order_combo = QComboBox()
@@ -2562,6 +2822,42 @@ class SettingsDialog(QDialog):
             "唯一例外：当真实数据比占位符长、必然多占行时，\n"
             "允许把该单元格字号适度调小以避免撑到下一页（最多到 70%）。")
         fill.addWidget(self.shrink_checkbox)
+
+        section(fill, "填充值标记（核对时才开）",
+                "默认不开，填充内容和模板保持一致，可直接打印盖章；"
+                "想核对改了哪几处时再勾选，用醒目颜色标出填入的值。")
+        self.highlight_checkbox = QCheckBox("给填入的内容着色（核对用，默认关闭）")
+        self.highlight_checkbox.setChecked(
+            bool(self.settings.get("highlight_filled", True)))
+        self.highlight_checkbox.setToolTip(
+            "只给填进去的值着色，模板原有的文字、字体、颜色都不动。\n"
+            "关掉后生成的文件与以前完全一样。")
+        fill.addWidget(self.highlight_checkbox)
+
+        color_row = QHBoxLayout()
+        color_row.addWidget(QLabel("标记颜色："))
+        self.highlight_color_combo = QComboBox()
+        for label, value in (
+            ("红色（默认）", "FF0000"),
+            ("蓝色", "0000FF"),
+            ("绿色", "008000"),
+            ("橙色", "FFA500"),
+            ("紫色", "800080"),
+            ("黑色", "000000"),
+        ):
+            self.highlight_color_combo.addItem(label, value)
+        saved_color = normalize_highlight_color(
+            self.settings.get("highlight_color", "FF0000")) or "FF0000"
+        color_index = self.highlight_color_combo.findData(saved_color)
+        self.highlight_color_combo.setCurrentIndex(max(color_index, 0))
+        color_row.addWidget(self.highlight_color_combo, 1)
+        btn_custom_color = QPushButton("自定义…")
+        btn_custom_color.setToolTip("打开取色器，挑任意颜色")
+        btn_custom_color.clicked.connect(self._choose_custom_color)
+        color_row.addWidget(btn_custom_color)
+        color_widget = QWidget()
+        color_widget.setLayout(color_row)
+        fill.addWidget(color_widget)
 
         section(fill, "变量校验（生成前查错）",
                 "检查身份证校验位、手机号格式等明显错误；规则可自定义，升级不覆盖。")
@@ -2995,6 +3291,21 @@ class SettingsDialog(QDialog):
             )
         )
 
+    def _choose_custom_color(self) -> None:
+        """打开取色器，把选中的颜色加入下拉并选中。"""
+        current = normalize_highlight_color(
+            self.highlight_color_combo.currentData()) or "FF0000"
+        chosen = QColorDialog.getColor(
+            QColor("#" + current), self, "选择填充值标记颜色")
+        if not chosen.isValid():
+            return
+        hex_value = chosen.name().replace("#", "").upper()
+        index = self.highlight_color_combo.findData(hex_value)
+        if index < 0:
+            self.highlight_color_combo.addItem(f"自定义（#{hex_value}）", hex_value)
+            index = self.highlight_color_combo.findData(hex_value)
+        self.highlight_color_combo.setCurrentIndex(index)
+
     def _on_accept(self) -> None:
         """保存设置；快捷键做合法性和重复校验。"""
         date_format = self.date_combo.currentText().strip()
@@ -3051,6 +3362,51 @@ class SettingsDialog(QDialog):
         self.settings.set("batch_import_mode",
                           self.batch_import_combo.currentData() or "new_batch")
         self.settings.set("customer_var", self.customer_combo.currentData() or "")
+        # 文件名模板：按作用域保存（业务覆盖 / 全局），取消勾选时清掉业务覆盖
+        filename_value = self.filename_tpl_edit.text().strip()
+        set_ftpl = getattr(self.settings, "set_filename_template", None)
+        if not callable(set_ftpl):
+            # 精简版 settings（如测试桩）：用 get/set 模拟“业务覆盖 / 全局”语义
+            def set_ftpl(value, biz=""):
+                self.settings.set("filename_template", value)
+                names = dict(self.settings.get("filename_template_by_business", {}) or {})
+                if biz:
+                    names[biz] = value
+                else:
+                    names.pop(self.business_name or "", None)
+                self.settings.set("filename_template_by_business", names)
+
+        if self.filename_scope_checkbox.isChecked() and self.business_name:
+            set_ftpl(filename_value, self.business_name)
+        else:
+            set_ftpl(filename_value, "")
+            if self.business_name:
+                names = dict(self.settings.get("filename_template_by_business", {}) or {})
+                if self.business_name in names:
+                    names.pop(self.business_name)
+                    self.settings.set("filename_template_by_business", names)
+        # 输出形态：同样支持业务覆盖
+        mode_value = self.output_mode_combo.currentData() or "auto"
+        set_omode = getattr(self.settings, "set_output_mode", None)
+        if not callable(set_omode):
+            def set_omode(value, biz=""):
+                self.settings.set("output_mode", value)
+                modes = dict(self.settings.get("output_mode_by_business", {}) or {})
+                if biz:
+                    modes[biz] = value
+                else:
+                    modes.pop(self.business_name or "", None)
+                self.settings.set("output_mode_by_business", modes)
+
+        if self.output_mode_scope_checkbox.isChecked() and self.business_name:
+            set_omode(mode_value, self.business_name)
+        else:
+            set_omode(mode_value, "")
+            if self.business_name:
+                modes = dict(self.settings.get("output_mode_by_business", {}) or {})
+                if self.business_name in modes:
+                    modes.pop(self.business_name)
+                    self.settings.set("output_mode_by_business", modes)
         self.settings.set("variable_order", self.order_combo.currentData() or "smart")
         self.settings.set("show_variable_groups", self.show_groups_checkbox.isChecked())
         self.settings.set("id_card_var", self.id_card_combo.currentData() or "身份证号")
@@ -3064,6 +3420,9 @@ class SettingsDialog(QDialog):
         # 自动编号：保存独立窗口里配置的变量及起始号
         self.settings.set("auto_number_fields", dict(self.auto_number_fields))
         self.settings.set("shrink_overflow_font", self.shrink_checkbox.isChecked())
+        self.settings.set("highlight_filled", self.highlight_checkbox.isChecked())
+        self.settings.set("highlight_color",
+                          self.highlight_color_combo.currentData() or "FF0000")
         self.settings.set("strip_invisible_chars", self.strip_invisible_checkbox.isChecked())
         self.settings.set("validation_enabled", self.validation_checkbox.isChecked())
         self.settings.set("validation_builtin_enabled", self.builtin_validation_checkbox.isChecked())

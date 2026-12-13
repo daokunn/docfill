@@ -28,6 +28,10 @@ env/
 ENV/
 .python-version
 
+# ---------- 本地缓存 / 临时文件（全部落在 D 盘项目内，不进版本库） ----------
+.cache/
+logs/
+
 # ---------- Test / tooling caches ----------
 .pytest_cache/
 .ruff_cache/

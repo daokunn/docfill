@@ -735,17 +735,20 @@ class RosterWindow(QWidget):
         if not path:
             return
         try:
-            from output.roster_export import template_columns_for_download
-            columns, differs = template_columns_for_download(
+            from output.roster_export import merge_download_columns
+            columns, added, missing = merge_download_columns(
                 self.template_vars, self.roster.columns)
-            if differs:
-                QMessageBox.information(
-                    self, "按业务模板生成",
-                    "名单里残留了别的模板的列，已按【当前业务模板的变量】生成空模板。\n"
-                    "例如贷款业务就只出现贷款模板里的变量，不会再混入旧列名。")
+            # 表头已自动包含全部模板变量，用户不必再手动补第一行
+            tips = [f"表头已自动生成，共 {len(columns)} 列，包含当前业务所有模板变量。"]
+            if missing:
+                tips.append(f"已从模板补进名单里缺少的变量：{'、'.join(missing[:8])}"
+                            + ("…" if len(missing) > 8 else ""))
+            if added:
+                tips.append(f"已保留你手动加过的列：{'、'.join(added[:8])}"
+                            + ("…" if len(added) > 8 else ""))
             write_template_xlsx(path, columns,
                                 key_field=self.roster.key_field)
-            QMessageBox.information(self, "已导出", f"空模板已保存：\n{path}")
+            QMessageBox.information(self, "已导出", f"空模板已保存：\n{path}\n\n" + "\n".join(tips))
         except Exception as exc:
             QMessageBox.critical(self, "导出失败", str(exc))
 

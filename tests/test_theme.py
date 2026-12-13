@@ -66,7 +66,7 @@ def test_tutorial_html_renders_for_each_theme():
     for theme_id in THEME_ORDER:
         html = build_tutorial_html(theme_id)
         assert "第一次用" in html
-        assert "看这三步就够了" in html
+        assert "照着做一遍就会了" in html
         assert "黄色格子" in html
         assert "详细查看" in html
         assert "主题" in html

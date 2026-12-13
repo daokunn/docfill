@@ -49,9 +49,7 @@ _ALLOWED_NODES = (
     ast.Mod,
     ast.USub,
     ast.UAdd,
-    ast.Num,        # py<3.8
-    ast.Constant,   # py>=3.8
-    ast.Str,        # py<3.8
+    ast.Constant,   # py>=3.8：数字/字符串/字节字面量统一由此节点表示
     ast.Name,
     ast.Load,
     ast.Call,

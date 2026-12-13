@@ -1,5 +1,5 @@
 """
-DocFill 1.0.4 - 程序入口
+DocFill 1.0.5 - 程序入口
 支持 GUI（PySide6）和命令行（CLI）双模式。
 
 用法：
@@ -263,8 +263,11 @@ def generate_documents(business, vm: VariableManager) -> bool:
         print(f"[错误] {e}")
         return False
 
+    # 日志写入程序目录 logs/（不再污染输出目录），按批次一份并清理旧日志
+    output_mgr.start_batch(business.name)
+    output_mgr.cleanup_logs()
     logger = output_mgr.get_logger(output_dir)
-    logger.info(f"===== 开始生成业务：{business.name} =====")
+    logger.info(f"开始生成业务：{business.name}")
     logger.info(f"输出目录：{output_dir}")
 
     print(f"\n输出目录：{output_dir}")
@@ -278,7 +281,8 @@ def generate_documents(business, vm: VariableManager) -> bool:
             fail_count += 1
             continue
 
-        output_path = output_mgr.resolve_output_path(tmpl.rel_path, output_dir, resolved)
+        output_path = output_mgr.resolve_output_path(
+            tmpl.rel_path, output_dir, resolved, business_name=business.name)
         if not output_path:
             print(f"  [跳过] {tmpl.name}：文件已存在（跳过策略）")
             logger.info(f"跳过（已存在）：{tmpl.name}")
@@ -304,9 +308,9 @@ def generate_documents(business, vm: VariableManager) -> bool:
             logger.error(f"生成失败 {tmpl.name}：{e}")
             fail_count += 1
 
-    logger.info(f"===== 生成完成：成功 {success_count}，失败 {fail_count} =====")
+    logger.info(f"生成完成：成功 {success_count}，失败 {fail_count}")
     print(f"\n生成完成：成功 {success_count} 个，失败 {fail_count} 个")
-    print(f"日志文件：{os.path.join(output_dir, settings.get('log_filename', 'operation.log'))}")
+    print(f"日志文件：{output_mgr.log_path}")
     output_mgr.reset_logger()
     return True
 

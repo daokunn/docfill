@@ -49,7 +49,8 @@ def test_header_table_variables_are_scanned(tmp_path):
 
 def test_tutorial_is_beginner_friendly():
     assert "第一次用" in TUTORIAL_HTML
-    assert "看这三步就够了" in TUTORIAL_HTML
+    # 教程标题几经优化，只校验仍是"照着做"这类小白引导语即可
+    assert ("照着做" in TUTORIAL_HTML or "看这三步就够了" in TUTORIAL_HTML)
     assert "黄色格子" in TUTORIAL_HTML
     assert "5329532" not in TUTORIAL_HTML
 

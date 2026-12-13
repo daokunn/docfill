@@ -164,6 +164,33 @@ def template_columns_for_download(template_vars, roster_columns):
     return rc, False
 
 
+def merge_download_columns(template_vars, roster_columns):
+    """下载空模板的完整列：模板变量并集 + 名单里用户手动加过的列。
+
+    解决“每次下载模板都缺变量、要在第一行手动补”的痛点：
+      - 模板变量（当前业务所有模板的并集）放前面，保证不漏；
+      - 名单里存在、但模板里没有的列（用户手动加的）追加到后面，不丢失；
+      - 去重且保序。
+
+    返回 (columns, added_from_roster, missing_in_roster)：
+      added_from_roster = 从名单补进来的额外列；
+      missing_in_roster = 模板需要但名单里原本没有的变量。
+    """
+    tv = [str(v).strip() for v in (template_vars or []) if str(v).strip()]
+    rc = [str(v).strip() for v in (roster_columns or []) if str(v).strip()]
+
+    ordered: List[str] = []
+    seen = set()
+    for name in tv + rc:
+        if name not in seen:
+            seen.add(name)
+            ordered.append(name)
+
+    added_from_roster = [name for name in rc if name not in tv]
+    missing_in_roster = [name for name in tv if name not in rc]
+    return ordered, added_from_roster, missing_in_roster
+
+
 def write_template_xlsx(path: str, columns: Sequence[str],
                         key_field: str = "") -> None:
     """导出一份空模板（只有表头 + 一行示例），供用户按格式准备数据。
