@@ -63,10 +63,22 @@
         <div class="col-left">
           <div class="card">
             <div class="card-head">
-              <h3>模板</h3>
+              <h3>模板 <span class="muted" id="tplCount"></span></h3>
               <button class="btn small" id="btnUploadTpl">＋ 上传模板</button>
             </div>
-            <div id="tplList" class="tpl-list"><div class="empty">还没有模板，点右上角上传</div></div>
+            <div class="tpl-tools">
+              <div class="tpl-scope" role="tablist" aria-label="模板范围">
+                <button class="tpl-scope-btn active" type="button" data-scope="current" role="tab">当前业务</button>
+                <button class="tpl-scope-btn" type="button" data-scope="all" role="tab">全部业务</button>
+              </div>
+            </div>
+            <div class="tpl-search-wrap">
+              <input class="tpl-search" id="tplSearch" type="search" autocomplete="off"
+                     placeholder="搜索模板名、业务名或变量名…">
+              <kbd class="tpl-kbd">Ctrl K</kbd>
+            </div>
+            <div class="tpl-recent" id="tplRecent" hidden></div>
+            <div id="tplList" class="tpl-list" role="listbox"><div class="empty">还没有模板，点右上角上传</div></div>
           </div>
 
           <div class="card">
@@ -279,7 +291,7 @@
     </div>
     <div class="stab-pane" id="stab-share">
       <label class="check"><input type="checkbox" id="setShareMode"> 允许同一局域网的同事访问（内网共享）</label>
-      <p class="muted" style="margin:6px 0 10px">默认关闭，只监听本机 127.0.0.1。开启后服务会监听 0.0.0.0，<b>需重启服务生效</b>。</p>
+      <p class="muted" style="margin:6px 0 10px">默认关闭，只监听本机 127.0.0.1。开关共享或改端口保存后<b>立即生效</b>，无需重启服务；口令与白名单原本就是即时生效。</p>
 
       <div class="row gap wrap">
         <label class="field" style="flex:0 0 150px"><span>端口</span>

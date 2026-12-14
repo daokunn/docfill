@@ -318,3 +318,128 @@ def test_start_py_boots(tmp_path):
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait(timeout=5)
+
+
+# ---------------------------------------------------------------- 热切换：开关共享 / 改端口无需重启
+
+def test_share_toggle_and_port_change_take_effect_immediately(tmp_path):
+    """共享开关与端口保存后立即重新绑定监听，不重启进程也能被同事访问。"""
+    import http.client
+
+    def free_port():
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            return int(s.getsockname()[1])
+
+    def call(port, path, payload=None, timeout=10):
+        data = None if payload is None else json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}{path}",
+            data=data,
+            headers={"Content-Type": "application/json"},
+            method="POST" if payload is not None else "GET",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.status, json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read().decode("utf-8"))
+
+    p1, p2 = free_port(), free_port()
+    (tmp_path / "config").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "config" / "webapp.json").write_text(
+        json.dumps({"share_mode": False, "port": p1}), encoding="utf-8")
+    env = os.environ.copy()
+    env.update({
+        "DOCFILL_APP_DIR": str(tmp_path), "PYTHONUNBUFFERED": "1",
+        # 不设置 DOCELL_PORT：让配置里的端口真正生效（测试热切换）
+    })
+    env.pop("DOCELL_PORT", None)
+    env.pop("FILL_PORT", None)
+    proc = subprocess.Popen(
+        [sys.executable, str(ROOT / "webapp" / "server.py")],
+        cwd=str(ROOT), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    )
+    try:
+        ready = False
+        deadline = time.time() + 25
+        while time.time() < deadline:
+            if proc.poll() is not None:
+                break
+            try:
+                if call(p1, "/api/health", timeout=1)[0] == 200:
+                    ready = True
+                    break
+            except Exception:
+                time.sleep(0.15)
+        assert ready, "测试服务未就绪"
+
+        st = call(p1, "/api/share/state")[1]["state"]
+        assert st["share_mode"] is False
+        assert st["bound_host"] == "127.0.0.1" and st["bound_matches"] is True
+
+        # 开启共享：返回即已切换（无需重启）
+        t0 = time.time()
+        status, data = call(p1, "/api/share/config", {"share_mode": True, "password": "abcd1234"})
+        assert status == 200, data
+        assert data["need_restart"] is False and data["applied"] is True
+        assert data["state"]["bound_host"] == "0.0.0.0"
+        assert data["state"]["bound_matches"] is True
+        assert data["state"]["lan_urls"]
+        assert time.time() - t0 < 3.0
+
+        # 真实从局域网地址访问：未带 token 应返回 401 需要口令（证明 0.0.0.0 已生效）
+        lan = data["state"]["lan_addresses"]
+        if lan:
+            conn = http.client.HTTPConnection(lan[0], p1, timeout=4)
+            conn.request("GET", "/api/businesses")
+            resp = conn.getresponse()
+            body = json.loads(resp.read().decode("utf-8"))
+            conn.close()
+            assert resp.status == 401 and body.get("need_password") is True
+
+        # 关闭共享：立即切回仅本机
+        status, data = call(p1, "/api/share/config", {"share_mode": False})
+        assert status == 200 and data["applied"] is True
+        assert data["state"]["bound_host"] == "127.0.0.1"
+        assert data["state"]["bound_matches"] is True
+
+        # 改端口：立即换到新端口监听，旧端口关闭
+        status, data = call(p1, "/api/share/config", {"port": p2})
+        assert status == 200 and data["applied"] is True
+        assert data["state"]["bound_port"] == p2 and data["state"]["port"] == p2
+        assert call(p2, "/api/health")[0] == 200
+        try:
+            call(p1, "/api/health", timeout=1.5)
+            raise AssertionError("改端口后旧端口仍可访问")
+        except AssertionError:
+            raise
+        except Exception:
+            pass
+
+        # 改到一个已被占用的端口：应立即报错并回滚，仍留在原端口 p2 上服务
+        blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            blocker.bind(("127.0.0.1", 0))
+            blocker.listen(1)
+            busy_port = int(blocker.getsockname()[1])
+            status, data = call(p2, "/api/share/config", {"port": busy_port})
+            assert status == 200, data
+            assert data["applied"] is False
+            assert data["bind_error"], "绑定失败必须给出原因"
+            assert data["state"]["port"] == p2
+            assert data["state"]["bound_port"] == p2
+            assert data["state"]["bound_host"] == "127.0.0.1"
+            # 配置也回滚了：读回来的 port 仍是 p2
+            st = call(p2, "/api/share/state")[1]["state"]
+            assert st["port"] == p2 and st["bound_matches"] is True
+            assert call(p2, "/api/health")[0] == 200
+        finally:
+            blocker.close()
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=6)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)

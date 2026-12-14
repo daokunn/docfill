@@ -6,6 +6,13 @@ const state = {
   biz: '',
   businesses: [],
   templates: [],
+  tplIndex: [],        // 全部业务的模板索引（搜索 / 全部业务视图用）
+  tplRecent: [],       // 最近使用的模板 [{business, file}]
+  tplQuery: '',
+  tplScope: 'current', // 模板区范围：current 当前业务 | all 全部业务
+  tplResults: [],      // 当前渲染出来的可点击模板顺序 [{business, file}]
+  tplActive: -1,       // 键盘上下键高亮的下标
+  selectedTpl: { business: '', file: '' },
   vars: [],            // [{name,value,required,optional,group,editable,rule_mode,...}]
   autoNumbers: {},
   settings: {},
@@ -225,6 +232,11 @@ function renderShareStatus(st) {
     bits.push('白名单：' + ((st.whitelist || []).length ? esc(st.whitelist.join('、')) : '空'));
     bits.push('内网地址：' + ((st.lan_urls || []).length ? esc(st.lan_urls.join('、')) : '未检测到'));
   }
+  if (st.bound_matches === true) {
+    bits.push('当前实际监听：' + esc(st.bound_host || '') + ':' + esc(st.bound_port || ''));
+  } else if (st.bound_matches === false) {
+    bits.push('<span class="warn">监听未与配置一致' + (st.bound_error ? '：' + esc(st.bound_error) : '') + '</span>');
+  }
   $('shareStatus').innerHTML = bits.join('<br>');
 }
 
@@ -241,6 +253,13 @@ async function loadShareIntoForm() {
 }
 
 /* ============ 初始化 ============ */
+function lsGet(key) { try { return localStorage.getItem(key) || ''; } catch (e) { return ''; } }
+function lsSet(key, value) {
+  try { value ? localStorage.setItem(key, value) : localStorage.removeItem(key); } catch (e) { /* ignore */ }
+}
+const LAST_BIZ_KEY = 'docfill.lastBiz';
+const lastTplKey = (biz) => 'docfill.lastTpl.' + biz;
+
 async function init() {
   // 先问共享状态：内网共享且没带 token 时，停在口令框，不要先打一堆接口
   const st = await loadShareState();
@@ -259,6 +278,7 @@ async function boot() {
     state.settings = s.settings || {};
     applyTheme(state.settings.theme);
     await loadBusinesses();
+    await loadTemplateIndex();
     await loadShareState();
   } catch (e) {
     $('statusDot').textContent = '● ' + e.message;
@@ -275,24 +295,40 @@ async function loadBusinesses() {
     `<option value="${esc(b.name)}">${esc(b.name)}（模板 ${b.template_count} · 变量 ${b.variable_count}）</option>`
   ).join('') || '<option value="">（还没有业务，点「新建业务」）</option>';
   if (state.businesses.length) {
-    const keep = state.businesses.find(b => b.name === state.biz) ? state.biz : state.businesses[0].name;
+    const saved = lsGet(LAST_BIZ_KEY);
+    const keep = state.businesses.find(b => b.name === state.biz) ? state.biz
+      : (state.businesses.find(b => b.name === saved) ? saved : state.businesses[0].name);
     sel.value = keep;
     await selectBusiness(keep);
   } else {
     state.biz = '';
-    state.templates = []; state.vars = [];
+    state.templates = []; state.vars = []; state.selectedTpl = { business: '', file: '' };
     renderTemplates(); renderVars();
     $('bizMeta').textContent = '';
   }
 }
 $('bizSelect').onchange = () => selectBusiness($('bizSelect').value);
 
-async function selectBusiness(name) {
+async function selectBusiness(name, opts = {}) {
   state.biz = name;
+  lsSet(LAST_BIZ_KEY, name);
+  if ($('bizSelect').value !== name) $('bizSelect').value = name;
   state.selected.clear();
   $('bizMeta').textContent = '';
-  await Promise.all([loadTemplates(), loadVariables()]);
+  await Promise.all([loadTemplates(true), loadVariables()]);
   await loadRoster();
+  // 恢复该业务上次选中的模板（没有就用第一个）
+  const wanted = opts.selectFile || lsGet(lastTplKey(name));
+  if (wanted && state.templates.some(t => t.file === wanted)) {
+    state.selectedTpl = { business: name, file: wanted };
+  } else if (state.templates.length) {
+    state.selectedTpl = { business: name, file: state.templates[0].file };
+  } else {
+    state.selectedTpl = { business: '', file: '' };
+  }
+  if (state.selectedTpl.file) lsSet(lastTplKey(name), state.selectedTpl.file);
+  renderTemplates();
+  if (opts.reveal) revealSelectedTemplate();
 }
 $('btnNewBiz').onclick = async () => {
   const name = await askText('新建业务名称');
@@ -303,50 +339,327 @@ $('btnNewBiz').onclick = async () => {
     await loadBusinesses();
     $('bizSelect').value = name;
     await selectBusiness(name);
+    await loadTemplateIndex();
   } catch (e) { toast(e.message); }
 };
 $('btnDelBiz').onclick = async () => {
   if (!state.biz) return;
   if (!(await askConfirm('删除业务', `确定删除业务「${state.biz}」及其模板？\n（名单、编号等状态数据会保留）`))) return;
-  try { await postJSON('/api/business/delete', { name: state.biz }); await loadBusinesses(); }
+  try {
+    if (state.selectedTpl.business === state.biz) state.selectedTpl = { business: '', file: '' };
+    await postJSON('/api/business/delete', { name: state.biz });
+    await loadBusinesses();
+    await loadTemplateIndex();
+  }
   catch (e) { toast(e.message); }
 };
 
-/* ============ 模板 ============ */
-async function loadTemplates() {
-  if (!state.biz) { state.templates = []; renderTemplates(); return; }
-  const r = await api('/api/template/list?business=' + encodeURIComponent(state.biz));
-  state.templates = r.templates || [];
+/* ============ 模板：全局索引 / 搜索 / 最近使用 / 快捷选择 ============ */
+async function loadTemplateIndex() {
+  try {
+    const r = await api('/api/template/index');
+    state.tplIndex = r.templates || [];
+    state.tplRecent = r.recent || [];
+  } catch (e) { /* 保留旧索引，不阻断界面 */ }
   renderTemplates();
 }
-function renderTemplates() {
-  const box = $('tplList');
-  if (!state.templates.length) { box.innerHTML = '<div class="empty">还没有模板，点右上角上传</div>'; return; }
-  box.innerHTML = '';
-  state.templates.forEach(t => {
-    const div = document.createElement('div');
-    div.className = 'tpl-item';
-    const vars = t.error ? '解析失败：' + t.error : (t.variables.map(v => v.name).join('、') || '（无变量）');
-    div.innerHTML = `<span class="fname">${esc(t.file)}</span><span class="fvars">${esc(vars)}</span>
-      <button class="del" title="删除">×</button>`;
-    div.querySelector('.del').onclick = async () => {
-      if (!(await askConfirm('删除模板', '删除模板 ' + t.file + '？'))) return;
-      await postJSON('/api/template/delete', { business: state.biz, file: t.file });
-      await loadTemplates(); await loadVariables(); loadBusinesses();
-    };
-    box.appendChild(div);
+
+function splitTerms(q) {
+  return String(q || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+}
+function escRe(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+function markTerms(text, terms) {
+  const s = String(text == null ? '' : text);
+  if (!terms || !terms.length) return esc(s);
+  const re = new RegExp(terms.map(escRe).join('|'), 'gi');
+  let out = '', last = 0, m;
+  while ((m = re.exec(s)) !== null) {
+    if (!m[0].length) { re.lastIndex++; continue; }
+    out += esc(s.slice(last, m.index)) + '<mark>' + esc(m[0]) + '</mark>';
+    last = m.index + m[0].length;
+  }
+  return out + esc(s.slice(last));
+}
+function tplVarNames(t) {
+  return (t.variables || [])
+    .map(v => (typeof v === 'string' ? v : (v && v.name) || ''))
+    .filter(Boolean);
+}
+function tplVarsText(t) {
+  if (t.error) return '解析失败：' + t.error;
+  const names = tplVarNames(t);
+  return names.length ? names.join('、') : '（无变量）';
+}
+
+async function loadTemplates(silent) {
+  if (!state.biz) { state.templates = []; if (!silent) renderTemplates(); return; }
+  const r = await api('/api/template/list?business=' + encodeURIComponent(state.biz));
+  state.templates = r.templates || [];
+  if (!silent) renderTemplates();
+}
+
+function renderTplRecent() {
+  const box = $('tplRecent');
+  const exists = new Set((state.tplIndex || []).map(t => t.business + '\u0000' + t.file));
+  const items = (state.tplRecent || [])
+    .filter(r => exists.has(r.business + '\u0000' + r.file))
+    .slice(0, 8);
+  if (!items.length || splitTerms(state.tplQuery).length) {
+    box.hidden = true; box.innerHTML = ''; return;
+  }
+  box.hidden = false;
+  box.innerHTML = '<span class="tpl-recent-label">最近</span>' + items.map((r, i) =>
+    `<button type="button" class="tpl-chip" data-ri="${i}" title="${esc(r.business)} / ${esc(r.file)}">${esc(r.file)}<span class="tpl-chip-biz">${esc(r.business)}</span></button>`
+  ).join('');
+  box.querySelectorAll('.tpl-chip').forEach(b => b.onclick = () => {
+    const r = items[+b.dataset.ri];
+    if (r) chooseTemplate(r.business, r.file);
   });
 }
+
+/* 构造一个模板条目；同时把可点击顺序记进 state.tplResults（供键盘上下选择） */
+function makeTplItem(t, terms, opts = {}) {
+  const biz = t.business || state.biz;
+  const div = document.createElement('div');
+  div.className = 'tpl-item';
+  div.setAttribute('role', 'option');
+  div.dataset.biz = biz;
+  div.dataset.file = t.file;
+  if (state.selectedTpl.business === biz && state.selectedTpl.file === t.file) {
+    div.classList.add('selected');
+  }
+  div.dataset.idx = String(state.tplResults.length);
+  state.tplResults.push({ business: biz, file: t.file });
+
+  const showBiz = opts.showBiz !== false;
+  const names = tplVarNames(t);
+  const varsText = tplVarsText(t);
+  const varHit = terms && terms.length && names.some(n => {
+    const low = n.toLowerCase();
+    return terms.some(x => low.includes(x));
+  });
+  const titleHtml = markTerms(t.file, terms)
+    + (showBiz ? ` <span class="tpl-biz-badge">${esc(biz)}</span>` : '');
+  const varsHtml = (varHit ? '含变量：' : '') + markTerms(varsText, terms);
+  div.innerHTML = `<div class="tpl-main">
+      <div class="tpl-title"><span class="fname">${titleHtml}</span></div>
+      <div class="fvars">${varsHtml}</div>
+    </div>
+    <button class="del" type="button" title="删除模板">×</button>`;
+  return div;
+}
+
+function renderTemplates() {
+  const box = $('tplList');
+  const terms = splitTerms(state.tplQuery);
+  state.tplResults = [];
+  state.tplActive = -1;
+  document.querySelectorAll('.tpl-scope-btn').forEach(b =>
+    b.classList.toggle('active', b.dataset.scope === state.tplScope));
+  renderTplRecent();
+
+  const empty = (html) => { box.innerHTML = `<div class="empty">${html}</div>`; };
+
+  // 1) 有搜索词：跨全部业务搜索，模板名 / 业务名 / 变量名都匹配（空格分词为“且”）
+  if (terms.length) {
+    const matched = (state.tplIndex || []).filter(t => {
+      const hay = [t.file, t.business, ...tplVarNames(t)].join('\n').toLowerCase();
+      return terms.every(term => hay.includes(term));
+    });
+    const rank = (t) => {
+      const name = String(t.file || '').toLowerCase();
+      const biz = String(t.business || '').toLowerCase();
+      if (terms.every(term => name.includes(term))) return 0;
+      if (terms.some(term => name.includes(term))) return 1;
+      if (terms.every(term => biz.includes(term))) return 2;
+      return 3;
+    };
+    matched.sort((a, b) => rank(a) - rank(b)
+      || String(a.file).localeCompare(String(b.file), 'zh-Hans-CN')
+      || String(a.business).localeCompare(String(b.business), 'zh-Hans-CN'));
+    $('tplCount').textContent = `找到 ${matched.length} 个（全部业务）`;
+    if (!matched.length) {
+      empty(`没有匹配「${esc(state.tplQuery.trim())}」的模板<br><span class="muted">可搜模板名、业务名或变量名；按 Esc 清空搜索</span>`);
+      return;
+    }
+    box.innerHTML = '';
+    const frag = document.createDocumentFragment();
+    matched.forEach(t => frag.appendChild(makeTplItem(t, terms, { showBiz: true })));
+    box.appendChild(frag);
+    return;
+  }
+
+  // 2) 无搜索词 + 全部业务：按业务分组平铺
+  if (state.tplScope === 'all') {
+    const byBiz = new Map();
+    (state.businesses || []).forEach(b => byBiz.set(b.name, []));
+    (state.tplIndex || []).forEach(t => {
+      if (!byBiz.has(t.business)) byBiz.set(t.business, []);
+      byBiz.get(t.business).push(t);
+    });
+    const groups = [];
+    byBiz.forEach((items, biz) => { if (items.length) groups.push({ biz, items }); });
+    const total = (state.tplIndex || []).length;
+    $('tplCount').textContent = total ? `全部 ${total} 个 · ${groups.length} 个业务` : '';
+    if (!total) { empty('还没有模板，点右上角上传'); return; }
+    box.innerHTML = '';
+    const frag = document.createDocumentFragment();
+    groups.forEach(g => {
+      const head = document.createElement('div');
+      head.className = 'tpl-group';
+      head.innerHTML = `<span>${esc(g.biz)}</span><span class="muted">${g.items.length} 个</span>`;
+      frag.appendChild(head);
+      g.items.forEach(t => frag.appendChild(makeTplItem(t, null, { showBiz: false })));
+    });
+    box.appendChild(frag);
+    return;
+  }
+
+  // 3) 无搜索词 + 当前业务：保持原来的纵向列表
+  $('tplCount').textContent = state.templates.length ? `${state.templates.length} 个` : '';
+  if (!state.templates.length) { empty('还没有模板，点右上角上传'); return; }
+  box.innerHTML = '';
+  const frag = document.createDocumentFragment();
+  state.templates.forEach(t => {
+    frag.appendChild(makeTplItem({
+      business: state.biz, file: t.file, error: t.error,
+      variables: (t.variables || []).map(v => (v && v.name) || v),
+    }, null, { showBiz: false }));
+  });
+  box.appendChild(frag);
+}
+
+function revealSelectedTemplate() {
+  const el = $('tplList').querySelector('.tpl-item.selected');
+  if (el && el.scrollIntoView) {
+    try { el.scrollIntoView({ block: 'nearest' }); } catch (e) { /* ignore */ }
+  }
+}
+function updateTplActive(idx) {
+  state.tplActive = idx;
+  $('tplList').querySelectorAll('.tpl-item').forEach(el => {
+    const on = +el.dataset.idx === idx;
+    el.classList.toggle('kb-active', on);
+    if (on && el.scrollIntoView) {
+      try { el.scrollIntoView({ block: 'nearest' }); } catch (e) { /* ignore */ }
+    }
+  });
+}
+
+/* 选中一个模板：自动切到它所属业务并高亮（清空搜索词） */
+async function chooseTemplate(business, file) {
+  if (!business || !file) return;
+  if (state.tplQuery) { state.tplQuery = ''; $('tplSearch').value = ''; }
+  if (business !== state.biz) {
+    await selectBusiness(business, { selectFile: file });
+  } else {
+    state.selectedTpl = { business, file };
+    lsSet(lastTplKey(business), file);
+    renderTemplates();
+  }
+  revealSelectedTemplate();
+}
+
+$('tplList').onclick = async (e) => {
+  const item = e.target.closest('.tpl-item');
+  if (!item) return;
+  const biz = item.dataset.biz, file = item.dataset.file;
+  if (e.target.closest('.del')) {
+    e.stopPropagation();
+    if (!(await askConfirm('删除模板', `删除模板「${file}」？（业务：${biz}）`))) return;
+    try {
+      await postJSON('/api/template/delete', { business: biz, file });
+      if (state.selectedTpl.business === biz && state.selectedTpl.file === file) {
+        state.selectedTpl = { business: '', file: '' };
+        lsSet(lastTplKey(biz), '');
+      }
+      await loadBusinesses();
+      await loadTemplateIndex();
+      toast('已删除模板：' + file);
+    } catch (err) { toast(err.message); }
+    return;
+  }
+  chooseTemplate(biz, file);
+};
+
+$('tplSearch').addEventListener('input', () => {
+  state.tplQuery = $('tplSearch').value || '';
+  renderTemplates();
+});
+$('tplSearch').addEventListener('keydown', (e) => {
+  if (e.isComposing) return;
+  if (e.key === 'Escape') {
+    if ($('tplSearch').value) {
+      $('tplSearch').value = ''; state.tplQuery = ''; renderTemplates();
+    } else {
+      $('tplSearch').blur();
+    }
+    return;
+  }
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    if (!state.tplResults.length) return;
+    e.preventDefault();
+    const delta = e.key === 'ArrowDown' ? 1 : -1;
+    let next = state.tplActive + delta;
+    if (state.tplActive < 0) next = delta > 0 ? 0 : state.tplResults.length - 1;
+    if (next < 0) next = state.tplResults.length - 1;
+    if (next >= state.tplResults.length) next = 0;
+    updateTplActive(next);
+    return;
+  }
+  if (e.key === 'Enter') {
+    if (!state.tplResults.length) return;
+    e.preventDefault();
+    const idx = state.tplActive >= 0 ? state.tplActive : 0;
+    const r = state.tplResults[idx];
+    if (r) chooseTemplate(r.business, r.file);
+  }
+});
+document.querySelectorAll('.tpl-scope-btn').forEach(b => b.onclick = () => {
+  state.tplScope = b.dataset.scope;
+  if (state.tplScope === 'all' && !state.tplIndex.length) loadTemplateIndex();
+  else renderTemplates();
+});
+
+function isTypingTarget(el) {
+  if (!el) return false;
+  const tag = (el.tagName || '').toLowerCase();
+  return tag === 'input' || tag === 'textarea' || tag === 'select' || el.isContentEditable;
+}
+document.addEventListener('keydown', (e) => {
+  // 弹窗打开时不抢占快捷键
+  if (document.querySelector('.modal:not([hidden])')) return;
+  if (!$('paneSingle').classList.contains('active')) return;
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'k' || e.key === 'K')) {
+    e.preventDefault();
+    $('tplSearch').focus(); $('tplSearch').select();
+    return;
+  }
+  if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !isTypingTarget(e.target)) {
+    e.preventDefault();
+    $('tplSearch').focus(); $('tplSearch').select();
+  }
+});
+
 $('btnUploadTpl').onclick = () => $('tplInput').click();
 $('tplInput').onchange = async () => {
   const files = Array.from($('tplInput').files); $('tplInput').value = '';
   if (!files.length || !state.biz) { if (!state.biz) toast('请先新建业务'); return; }
   toast('正在上传并识别变量…');
   try {
+    let last = '';
     for (const f of files) {
-      await postJSON('/api/template/upload', { business: state.biz, filename: f.name, content_b64: await fileToB64(f) });
+      const r = await postJSON('/api/template/upload', {
+        business: state.biz, filename: f.name, content_b64: await fileToB64(f),
+      });
+      last = (r && r.file) || f.name;
     }
-    await loadTemplates(); await loadVariables(); loadBusinesses();
+    state.tplQuery = ''; $('tplSearch').value = '';
+    state.selectedTpl = { business: state.biz, file: last };
+    lsSet(lastTplKey(state.biz), last);
+    await loadBusinesses();
+    await loadTemplateIndex();
+    revealSelectedTemplate();
     toast('已上传 ' + files.length + ' 个模板');
   } catch (e) { toast(e.message); }
 };
@@ -578,6 +891,7 @@ $('btnGenerateSingle').onclick = async () => {
     };
     const r = await postJSON('/api/generate/single', payload);
     showResult(r);
+    loadTemplateIndex();  // 刷新“最近使用”
     if (state.settings.clear_after_generate) {
       state.vars.forEach(v => { if (v.editable) v.value = ''; });
       renderVars();
@@ -951,6 +1265,7 @@ async function generateBatch(scope) {
     state.roster.rows = r.rows || state.roster.rows;
     [state.autoNumbers] = [state.autoNumbers];
     renderRoster(); showResult(r); updateAutoNumInfoRefresh();
+    loadTemplateIndex();  // 刷新“最近使用”
   } catch (e) { toast('生成失败：' + e.message, 4000); }
   finally { btn.disabled = false; btn.textContent = old; }
 }
@@ -1030,7 +1345,7 @@ $('btnSaveSettings').onclick = async () => {
     state.settings = { ...state.settings, ...updates };
     applyTheme(updates.theme);
 
-    // 共享设置单独存：涉及监听地址，改完可能要重启
+    // 共享设置单独存：开关共享 / 改端口由服务热切换监听（立即生效，无需重启）
     const shareBody = {
       share_mode: $('setShareMode').checked,
       port: parseInt($('setSharePort').value, 10) || 8765,
@@ -1039,15 +1354,31 @@ $('btnSaveSettings').onclick = async () => {
     };
     if ($('setClearPassword').checked) shareBody.password = '';
     else if ($('setSharePassword').value.trim()) shareBody.password = $('setSharePassword').value.trim();
-    let restart = false;
+    let shareOk = true, shareErr = '', newPort = Number(location.port) || 80;
     try {
       const sr = await postJSON('/api/share/config', shareBody);
-      restart = !!sr.need_restart;
-      if (sr.state) { shareState = sr.state; renderAddressBar(sr.state); }
-    } catch (e) { toast('共享设置未保存：' + e.message, 4000); }
+      if (sr.state) {
+        shareState = sr.state;
+        renderAddressBar(sr.state);
+        newPort = sr.state.port || newPort;
+      }
+      if (sr.applied === false) {
+        shareOk = false;
+        shareErr = sr.bind_error || '共享设置未能生效';
+      }
+    } catch (e) {
+      shareOk = false; shareErr = e.message;
+    }
 
     closeModal('settingsModal');
-    toast(restart ? '设置已保存；共享开关/端口需重启服务后生效' : '设置已保存', restart ? 5200 : 2600);
+    if (shareOk) toast('设置已保存，内网共享改动已立即生效', 2600);
+    else toast('设置已保存，但共享设置未生效：' + shareErr, 5200);
+    // 端口改了：当前页面还挂在旧端口上，稍等片刻跳到新端口
+    if (shareOk && String(newPort) !== String(Number(location.port) || 80)) {
+      const target = location.protocol + '//' + location.hostname + ':' + newPort + '/';
+      toast('端口已改为 ' + newPort + '，即将跳转到新地址…', 1500);
+      setTimeout(() => { location.href = target; }, 450);
+    }
     loadVariables(); updateAutoNumInfoRefresh();
   } catch (e) { toast(e.message); }
 };
@@ -1101,7 +1432,10 @@ async function doLegacy(files) {
     $('legacyResult').innerHTML = (r.outcomes || []).map(o =>
       `<div class="${o.ok ? 'ok' : 'err'}">${o.ok ? '✓' : '✗'} ${esc(o.source)}${o.ok ? ' → ' + esc(o.target) : ' — ' + esc(o.message)}</div>`
     ).join('') || '<div class="muted">没有结果</div>';
-    if ((r.outcomes || []).some(o => o.ok)) { await loadBusinesses(); toast('转换完成，结果在「_已转换」业务下'); }
+    if ((r.outcomes || []).some(o => o.ok)) {
+      await loadBusinesses(); await loadTemplateIndex();
+      toast('转换完成，结果在「_已转换」业务下');
+    }
   } catch (e) { $('legacyResult').textContent = e.message; }
 }
 

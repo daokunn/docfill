@@ -19,6 +19,8 @@ import json
 import mimetypes
 import os
 import sys
+import threading
+import time
 import traceback
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -45,9 +47,13 @@ class DocFillServer(ThreadingHTTPServer):
     同时监听同一端口：请求被随机分给其中一个，命中已停止服务的实例时就
     表现为「页面打不开 / 连接被重置」。这里关掉它，让第二个实例绑定时
     直接失败，从而被 start.py 的「已有实例探测」拦下并复用现有实例。
+
+    block_on_close=False：热切换监听地址时只关闭监听 socket，不等待仍在
+    处理请求的工作线程，避免切换被耗时的生成请求卡住。
     """
     allow_reuse_address = False
     daemon_threads = True
+    block_on_close = False
 
 
 def probe_running(port: int, timeout: float = 1.5) -> bool:
@@ -215,6 +221,7 @@ class Handler(BaseHTTPRequestHandler):
         "/api/health": api.health,
         "/api/businesses": api.businesses,
         "/api/template/list": api.template_list,
+        "/api/template/index": api.template_index,
         "/api/variables/state": api.variables_state,
         "/api/number/state": api.number_state,
         "/api/roster/state": api.roster_state,
@@ -370,6 +377,125 @@ class Handler(BaseHTTPRequestHandler):
         })
 
 
+class ListenerManager:
+    """监听管理器：共享开关 / 端口改动后热切换绑定，无需重启进程。
+
+    工作方式：
+      1. 启动时按当前配置绑定一次；
+      2. 请求循环用 handle_request()（0.2s 超时）轮询 share.generation()，
+         发现配置变了就把「想让同事访问 / 端口」换算成目标 (host, port)；
+      3. 需要变时先关旧监听、再绑新地址（0.0.0.0 与 127.0.0.1 同端口互斥）；
+         绑定失败自动回滚到原监听，把错误写进 share.runtime()，服务不中断。
+
+    DOCELL_PORT 环境变量存在时端口固定不变（并行实例 / 测试用），界面改端口
+    只保存配置；其余情况界面改完约 0.2 秒内生效。
+    """
+
+    POLL = 0.2
+
+    def __init__(self, port: int, handler=None):
+        self._handler = handler or Handler
+        self._generation = share.generation()
+        self._env_pinned = bool(os.environ.get("DOCELL_PORT") or os.environ.get("FILL_PORT"))
+        host = "0.0.0.0" if share.load().get("share_mode") else "127.0.0.1"
+        self._server = self._open(host, int(port))
+        self._bound = (host, int(port))
+        share.set_runtime(host, int(port), "")
+
+    def _open(self, host: str, port: int):
+        srv = DocFillServer((host, port), self._handler)
+        srv.timeout = self.POLL
+        return srv
+
+    def _desired(self):
+        cfg = share.load()
+        host = "0.0.0.0" if cfg.get("share_mode") else "127.0.0.1"
+        if self._env_pinned:
+            port = self._bound[1]
+        else:
+            try:
+                port = int(cfg.get("port") or self._bound[1])
+            except (TypeError, ValueError):
+                port = self._bound[1]
+        return host, port
+
+    @property
+    def bound(self):
+        return self._bound
+
+    @property
+    def port(self) -> int:
+        return int(self._bound[1])
+
+    def poll(self) -> None:
+        """配置代次变了就检查是否需要热切换（由服务循环调用）。"""
+        gen = share.generation()
+        if gen == self._generation:
+            return
+        self._generation = gen
+        host, port = self._desired()
+        if (host, port) == self._bound:
+            # 只改了口令 / 白名单，或端口被环境变量锁定 / 失败后回滚：监听不用动
+            share.set_runtime(self._bound[0], self._bound[1], "")
+            return
+        self._rebind(host, port)
+
+    def _rebind(self, host: str, port: int) -> bool:
+        old_host, old_port = self._bound
+        self._close_server(self._server)
+        self._server = None
+        try:
+            srv = self._open(host, port)
+        except OSError as e:
+            msg = f"无法监听 {host}:{port}（{e}）"
+            print(f"  ✗ 共享设置切换失败：{msg}，已恢复原监听 {old_host}:{old_port}")
+            restored = None
+            try:
+                restored = self._open(old_host, old_port)
+            except OSError:
+                restored = None
+            self._server = restored
+            self._bound = (old_host, old_port) if restored else ("", 0)
+            share.set_runtime(self._bound[0], self._bound[1], error=msg)
+            return False
+        self._server = srv
+        self._bound = (host, int(port))
+        share.set_runtime(host, int(port), "")
+        if host == "0.0.0.0":
+            lan = share.lan_addresses()
+            if lan:
+                print("  ✓ 已切换为内网共享（立即生效），同事访问地址：")
+                for addr in lan:
+                    print(f"      http://{addr}:{port}")
+            else:
+                print("  ✓ 已切换为内网共享（立即生效），但未检测到局域网地址")
+        else:
+            print(f"  ✓ 已切回仅本机模式（立即生效）：http://127.0.0.1:{port}")
+        return True
+
+    @staticmethod
+    def _close_server(srv) -> None:
+        if srv is None:
+            return
+        try:
+            srv.server_close()
+        except Exception:
+            pass
+
+    def serve_forever(self) -> None:
+        while self._server is not None:
+            srv = self._server
+            try:
+                srv.handle_request()
+            except OSError:
+                pass
+            self.poll()
+
+    def close(self) -> None:
+        self._close_server(self._server)
+        self._server = None
+
+
 def main():
     ws.ensure_dirs()
     api.init_workspace_settings()
@@ -377,7 +503,6 @@ def main():
     port = int(os.environ.get("DOCELL_PORT")
                or os.environ.get("FILL_PORT")
                or cfg.get("port") or share.DEFAULT_PORT)
-    host = "0.0.0.0" if cfg.get("share_mode") else "127.0.0.1"
 
     # 已有实例在跑就直接复用，绝不再绑一个（多实例会让页面时好时坏）
     if probe_running(port):
@@ -386,8 +511,9 @@ def main():
         return
 
     try:
-        srv = DocFillServer((host, port), Handler)
+        manager = ListenerManager(port, Handler)
     except OSError as e:
+        host = "0.0.0.0" if cfg.get("share_mode") else "127.0.0.1"
         print(f"启动失败：{host}:{port} 无法监听（{e}）。")
         print("端口被其他程序占用时，可用 DOCELL_PORT=9000 指定其他端口。")
         raise SystemExit(1)
@@ -404,16 +530,16 @@ def main():
               + (f"，其余来源需口令" if cfg.get("password_hash")
                  else "，未设口令（非白名单将被拒绝）"))
     else:
-        print("  仅本机模式；要让同事访问，在界面【设置 → 内网共享】里开启")
+        print("  仅本机模式；要让同事访问，在界面【设置 → 内网共享】里开启（立即生效）")
     print(f"模板目录：{ws.TEMPLATES_DIR}")
     print(f"输出目录：{ws.OUTPUT_DIR}")
     print("按 Ctrl+C 停止服务")
     try:
-        srv.serve_forever()
+        manager.serve_forever()
     except KeyboardInterrupt:
         print("\n服务已停止")
     finally:
-        srv.server_close()
+        manager.close()
 
 
 if __name__ == "__main__":

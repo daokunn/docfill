@@ -41,6 +41,9 @@ def test_index_and_static(api):
     assert status == 200
     html = data.get("_raw", "")
     assert "DocFill" in html and "批量名单" in html
+    # 模板全局搜索区与共享即时生效文案
+    assert 'id="tplSearch"' in html and 'data-scope="all"' in html
+    assert "立即生效" in html and "需重启服务生效" not in html
 
     status, data = api.get("/static/style.css")
     assert status == 200
@@ -756,3 +759,40 @@ def test_batch_generate_eight_rows(api):
     _ok(status, data)
     assert data["success"] == 8 and data["fail"] == 0
     assert all(r["status"] == "generated" for r in data["rows"])
+
+
+# ---------------------------------------------------------------- 模板全局索引 / 最近使用
+
+def test_template_index_search_data_and_recent(api):
+    a, b = "T11索引甲", "T11索引乙"
+    api.create_business(a); api.create_business(b)
+    _ok(*api.upload(a, "甲表.docx", docx_bytes(["姓名：{{姓名}}", "激活日期：{{激活日期}}"])))
+    _ok(*api.upload(b, "乙表.docx", docx_bytes(["姓名：{{姓名}}", "单位：{{单位}}"])))
+
+    status, data = api.get("/api/template/index")
+    _ok(status, data)
+    names = [x["name"] for x in data["businesses"]]
+    assert a in names and b in names
+    entries = [t for t in data["templates"] if t["business"] in (a, b)]
+    assert {(t["business"], t["file"]) for t in entries} == {(a, "甲表.docx"), (b, "乙表.docx")}
+    ja = next(t for t in entries if t["business"] == a)
+    assert set(ja["variables"]) == {"姓名", "激活日期"}
+    assert ja["error"] in ("", None)
+    assert isinstance(ja["mtime"], float) and ja["mtime"] > 0
+
+    # 生成成功后，该模板排到「最近使用」第一位
+    status, gen = api.generate_single(a, {"姓名": "索引张三", "激活日期": "20260201"})
+    _ok(status, gen)
+    assert gen["success"] == 1
+    status, data2 = api.get("/api/template/index")
+    _ok(status, data2)
+    assert data2["recent"], "生成后应有最近使用记录"
+    assert data2["recent"][0]["business"] == a and data2["recent"][0]["file"] == "甲表.docx"
+
+    # 删除业务后，索引与最近使用里都不再出现
+    _ok(*api.post("/api/business/delete", {"name": a}))
+    _ok(*api.post("/api/business/delete", {"name": b}))
+    status, data3 = api.get("/api/template/index")
+    _ok(status, data3)
+    assert not any(t["business"] in (a, b) for t in data3["templates"])
+    assert not any(r["business"] == a and r["file"] == "甲表.docx" for r in data3["recent"])

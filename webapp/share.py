@@ -50,6 +50,13 @@ DEFAULT_CONFIG = {
 
 _lock = threading.RLock()
 _cache: Optional[Dict] = None
+# 每次 save() 递增：监听循环据此发现「共享开关/端口」变了，立即重新绑定，无需重启进程
+_generation = 0
+
+# 运行态：当前服务实际监听的地址与端口（由 server.ListenerManager 写入）
+_runtime_lock = threading.RLock()
+_runtime_cond = threading.Condition(_runtime_lock)
+_runtime: Dict = {"managed": False, "host": "", "port": 0, "error": ""}
 
 
 # ---------------------------------------------------------------- 配置读写
@@ -81,7 +88,7 @@ def load() -> Dict:
 
 def save(updates: Dict) -> Dict:
     """合并写入配置，返回最新配置。"""
-    global _cache
+    global _cache, _generation
     with _lock:
         data = load()
         for key, value in (updates or {}).items():
@@ -97,7 +104,81 @@ def save(updates: Dict) -> Dict:
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(tmp, CONFIG_PATH)
         _cache = data
+        _generation += 1
         return dict(data)
+
+
+def generation() -> int:
+    """配置代次：监听循环轮询它判断是否需要热切换绑定。"""
+    with _lock:
+        return _generation
+
+
+def desired_binding() -> tuple:
+    """按当前配置算出应当监听的 (host, port)。
+
+    DOCELL_PORT / FILL_PORT 环境变量一旦设置就固定端口（便于并行实例与测试），
+    此时界面改端口只保存配置、不切换实际监听端口。
+    """
+    cfg = load()
+    host = "0.0.0.0" if cfg.get("share_mode") else "127.0.0.1"
+    port = None
+    env_port = os.environ.get("DOCELL_PORT") or os.environ.get("FILL_PORT")
+    if env_port:
+        try:
+            port = int(env_port)
+        except ValueError:
+            port = None
+    if port is None:
+        try:
+            port = int(cfg.get("port") or DEFAULT_PORT)
+        except (TypeError, ValueError):
+            port = DEFAULT_PORT
+    return host, port
+
+
+def set_runtime(host: str, port: int, error: str = "", managed: bool = True) -> None:
+    """登记服务实际绑定的监听地址（由 ListenerManager 在绑定/切换后调用）。"""
+    global _runtime
+    with _runtime_cond:
+        _runtime = {
+            "managed": bool(managed),
+            "host": str(host or ""),
+            "port": int(port or 0),
+            "error": str(error or ""),
+        }
+        _runtime_cond.notify_all()
+
+
+def runtime() -> Dict:
+    with _runtime_lock:
+        return dict(_runtime)
+
+
+def wait_bound(host: Optional[str] = None, port: Optional[int] = None,
+               timeout: float = 3.0) -> bool:
+    """等监听地址切换到目标值（保存共享设置后调用，让改动同步生效）。
+
+    没有监听管理器（例如只调用 API 函数的单元场景）时直接返回 True。
+    绑定失败已回滚时立刻返回 False，不让用户白等。
+    """
+    if host is None or port is None:
+        host, port = desired_binding()
+    deadline = time.time() + max(0.0, timeout)
+    with _runtime_cond:
+        if not _runtime.get("managed"):
+            return True
+        while True:
+            rt = _runtime
+            matched = (rt.get("host") == host and int(rt.get("port") or 0) == int(port))
+            if matched and not rt.get("error"):
+                return True
+            if rt.get("error") and not matched:
+                return False
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                return matched
+            _runtime_cond.wait(min(remaining, 0.15))
 
 
 def _clean_whitelist(value) -> List[str]:
@@ -347,6 +428,15 @@ def public_state(ip: str = "127.0.0.1", port: int = DEFAULT_PORT) -> Dict:
     """给前端的状态：够渲染地址栏与登录框，不含口令哈希。"""
     cfg = load()
     want_pw = need_password(ip)
+    rt = runtime()
+    want_host, want_port = desired_binding()
+    bound_matches = None
+    if rt.get("managed"):
+        bound_matches = (
+            rt.get("host") == want_host
+            and int(rt.get("port") or 0) == int(want_port)
+            and not rt.get("error")
+        )
     return {
         "share_mode": bool(cfg.get("share_mode")),
         "port": int(port),
@@ -361,4 +451,9 @@ def public_state(ip: str = "127.0.0.1", port: int = DEFAULT_PORT) -> Dict:
         "lan_urls": [f"http://{a}:{port}" for a in lan_addresses()],
         "primary_lan_url": f"http://{primary_address()}:{port}" if primary_address() else "",
         "is_local": is_local(ip),
+        # 实际监听情况：热切换后 bound_host/bound_port 会立刻变成新值
+        "bound_host": rt.get("host") or "",
+        "bound_port": int(rt.get("port") or 0),
+        "bound_error": rt.get("error") or "",
+        "bound_matches": bound_matches,
     }

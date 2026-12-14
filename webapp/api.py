@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from app_paths import APP_DIR, APP_VERSION
-from webapp import share
+from webapp import share, ui_state
 from config.settings import get_settings
 from core.scanner import (
     scan_businesses, ordered_variable_names, extract_template_variable_specs,
@@ -166,6 +166,83 @@ def template_list(body: dict, qs: dict) -> dict:
     name = str(qs.get("business", [body.get("business", "")])[0])
     b = _business_or_raise(name)
     return {"business": name, "templates": _template_specs(b)}
+
+
+# 全局模板索引缓存：键是模板目录文件快照（相对路径 + mtime_ns + size）
+_INDEX_LOCK = threading.Lock()
+_INDEX_CACHE: Dict[str, Any] = {"sig": None, "data": None}
+
+
+def _templates_signature():
+    root = ws.TEMPLATES_DIR
+    entries = []
+    if root.is_dir():
+        for p in sorted(root.rglob("*")):
+            try:
+                rel = str(p.relative_to(root)).replace("\\", "/")
+            except ValueError:
+                continue
+            if p.is_dir():
+                entries.append((rel + "/", 0, 0))
+                continue
+            if not p.is_file():
+                continue
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            entries.append((rel, st.st_mtime_ns, st.st_size))
+    return tuple(entries)
+
+
+def template_index(body: dict, qs: dict) -> dict:
+    """全部业务的模板索引（含变量名与修改时间）+ 最近使用。
+
+    前端模板搜索框 / 「全部业务」视图 / 最近快捷条都基于这个接口：
+      * 一次返回全量索引，之后在前端本地即时过滤，敲字不请求后端；
+      * 后端按模板目录文件快照缓存，目录没变时不重复解析 docx/xlsx。
+    """
+    ws.ensure_dirs()
+    sig = _templates_signature()
+    data = None
+    with _INDEX_LOCK:
+        if _INDEX_CACHE.get("sig") == sig and _INDEX_CACHE.get("data") is not None:
+            data = _INDEX_CACHE["data"]
+        else:
+            businesses_summary = []
+            templates = []
+            for b in scan_businesses(str(ws.TEMPLATES_DIR)):
+                # 与 businesses() 一致：跳过内部目录（_已转换、隐藏目录）
+                if b.name.startswith("_") or b.name.startswith("."):
+                    continue
+                specs = _template_specs(b)
+                businesses_summary.append({
+                    "name": b.name,
+                    "template_count": len([t for t in b.templates if not t.error]),
+                    "variable_count": len(b.variables),
+                })
+                for t, spec in zip(b.templates, specs):
+                    mtime = 0.0
+                    try:
+                        mtime = float(Path(t.path).stat().st_mtime)
+                    except (OSError, TypeError, ValueError):
+                        pass
+                    templates.append({
+                        "business": b.name,
+                        "file": t.name,
+                        "rel_path": t.rel_path,
+                        "error": t.error,
+                        "variables": [v["name"] for v in spec.get("variables", [])],
+                        "mtime": mtime,
+                    })
+            data = {"businesses": businesses_summary, "templates": templates}
+            _INDEX_CACHE["sig"] = sig
+            _INDEX_CACHE["data"] = data
+
+    # 最近使用：只保留仍存在的模板（删除模板/业务后自动消失）
+    exists = {(t["business"], t["file"]) for t in data["templates"]}
+    recent = [r for r in ui_state.list_recent() if (r["business"], r["file"]) in exists]
+    return {"businesses": data["businesses"], "templates": data["templates"], "recent": recent}
 
 
 def template_upload(body: dict, qs: dict) -> dict:
@@ -612,6 +689,17 @@ def _do_generate_unlocked(business: str, rows: List[Dict[str, Any]], req: Dict[s
             from core.history_store import append_history
             for resolved in all_resolved:
                 append_history(business, resolved, output_dir=out_dir)
+        except Exception:
+            pass
+        # 最近使用模板：按本次成功生成的模板记录（去重）
+        try:
+            touched = []
+            for g in generated_files:
+                nm = str(g.get("name") or "")
+                if nm and nm not in touched:
+                    touched.append(nm)
+            for nm in touched:
+                ui_state.touch_recent(business, nm)
         except Exception:
             pass
 
@@ -1282,18 +1370,14 @@ def share_state(body: dict, qs: dict) -> dict:
 
 
 def share_config(body: dict, qs: dict) -> dict:
-    """修改共享设置。改端口 / 开关共享需要重启服务，改口令与白名单即时生效。"""
+    """修改共享设置：开关共享与改端口即时热切换监听，无需重启服务。"""
     ip = str(body.get("_ip") or "127.0.0.1")
     port_now = int(body.get("_port") or share.DEFAULT_PORT)
     cur = share.load()
     updates: Dict[str, Any] = {}
-    need_restart = False
 
     if "share_mode" in body:
-        want = bool(body.get("share_mode"))
-        if want != bool(cur.get("share_mode")):
-            need_restart = True
-        updates["share_mode"] = want
+        updates["share_mode"] = bool(body.get("share_mode"))
 
     if "port" in body:
         try:
@@ -1302,8 +1386,6 @@ def share_config(body: dict, qs: dict) -> dict:
             raise ValueError("端口必须是数字")
         if not 1 <= port <= 65535:
             raise ValueError("端口范围是 1-65535")
-        if port != int(cur.get("port") or share.DEFAULT_PORT):
-            need_restart = True
         updates["port"] = port
 
     if "allow_remote_host_actions" in body:
@@ -1325,11 +1407,33 @@ def share_config(body: dict, qs: dict) -> dict:
     if "share_mode" in updates:
         share.reset_tokens()
 
+    # 监听地址/端口变了：同步等待监听循环完成热切换（一般 0.2s 内），
+    # 失败会回滚并返回 bind_error，界面可据此提示。
+    applied = True
+    bind_error = ""
+    rt = share.runtime()
+    if "share_mode" in updates or "port" in updates:
+        want_host, want_port = share.desired_binding()
+        applied = share.wait_bound(want_host, want_port, timeout=3.5)
+        rt = share.runtime()
+        if not applied:
+            bind_error = rt.get("error") or "监听地址切换超时，请查看终端日志"
+            # 新地址绑不上（如端口被占用）：把监听相关配置回滚为原来的值，
+            # 让配置与实际监听保持一致，界面显示仍然保持原设置。
+            revert = {k: cur.get(k) for k in ("share_mode", "port") if k in updates}
+            if revert:
+                share.save(revert)
+                share.wait_bound(*share.desired_binding(), timeout=1.5)
+                rt = share.runtime()
+    port_after = int(rt.get("port") or port_now) if rt.get("managed") else port_now
+
     return {
         "ok": True,
-        "need_restart": need_restart,
-        "restart_hint": "端口或共享开关的改动需重启服务后生效" if need_restart else "",
-        "state": share.public_state(ip, port_now),
+        "need_restart": False,
+        "applied": bool(applied),
+        "bind_error": bind_error,
+        "restart_hint": "",
+        "state": share.public_state(ip, port_after),
     }
 
 

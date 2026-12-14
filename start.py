@@ -33,7 +33,7 @@ if str(ROOT) not in sys.path:
 try:
     from app_paths import APP_VERSION as VERSION
 except Exception:  # 极端情况下兜底，避免启动器直接崩
-    VERSION = "1.2.0"
+    VERSION = "1.2.1"
 
 DEFAULT_PORT = int(os.environ.get("DOCELL_PORT", "8765"))
 BANNER = r"""
@@ -135,7 +135,7 @@ def main():
         sys.exit(1)
 
     try:
-        from webapp.server import Handler, DocFillServer, probe_running
+        from webapp.server import Handler, ListenerManager, probe_running
         from webapp import share
     except Exception as e:
         print(f"  ✗ 加载服务失败：{type(e).__name__}: {e}")
@@ -162,7 +162,7 @@ def main():
     share_cfg = share.load()
     host = "0.0.0.0" if share_cfg.get("share_mode") else "127.0.0.1"
     try:
-        server = DocFillServer((host, port), Handler)
+        manager = ListenerManager(port, Handler)
     except OSError as e:
         print(f"  ✗ 无法绑定 {host}:{port} —— {e}")
         input("\n按回车键退出…")
@@ -177,7 +177,7 @@ def main():
                 print(f"    http://{addr}:{port}")
         else:
             print("  未检测到局域网地址，请确认已连接内网")
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=manager.serve_forever, daemon=True)
     thread.start()
 
     print()
@@ -185,6 +185,7 @@ def main():
     print(f"  ✓ 服务已就绪：{urls['base']}")
     print("  ✓ 浏览器将自动打开；若未打开，请手动复制上面的地址")
     print("  ✓ 所有数据仅在本机处理，不会上传到任何服务器")
+    print("  ✓ 内网共享开关与端口在界面保存后立即生效，无需重启")
     print("  " + "=" * 58)
     print("  按 Ctrl+C 停止服务")
     print()
@@ -196,8 +197,7 @@ def main():
             time.sleep(0.5)
     except KeyboardInterrupt:
         print("\n正在停止服务…")
-        server.shutdown()
-        server.server_close()
+        manager.close()
         print("已停止，再见。")
 
 
