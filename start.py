@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 DEFAULT_PORT = int(os.environ.get("DOCELL_PORT", "8765"))
 BANNER = r"""
    ____       _   _  ___ _   _  _____
@@ -60,23 +60,43 @@ def _check_environment() -> bool:
     return True
 
 
-def _port_available(port: int, host: str = "127.0.0.1") -> bool:
-    """检测端口是否可用。"""
+def _port_available(port: int, host: str = "0.0.0.0") -> bool:
+    """检测端口是否可用。
+
+    用 0.0.0.0 探测：只要别的进程在任意网卡上占了这个端口，
+    我们绑 0.0.0.0（共享模式）或 127.0.0.1 都会失败，所以这样判最稳。
+    """
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.settimeout(0.3)
         return s.connect_ex((host, port)) != 0
 
 
+def _configured_port() -> int:
+    """优先级：环境变量 > 界面上保存的共享端口 > 内置默认值。"""
+    env = os.environ.get("DOCELL_PORT") or os.environ.get("FILL_PORT")
+    if env:
+        try:
+            return int(env)
+        except ValueError:
+            pass
+    try:
+        from webapp import share
+        return int(share.load().get("port") or share.DEFAULT_PORT)
+    except Exception:
+        return DEFAULT_PORT
+
+
 def _pick_port() -> int:
     """选一个可用端口：默认端口被占用则顺延最多 20 个。"""
-    if _port_available(DEFAULT_PORT):
-        return DEFAULT_PORT
-    print(f"  端口 {DEFAULT_PORT} 已被占用，正在寻找可用端口…")
-    for p in range(DEFAULT_PORT + 1, DEFAULT_PORT + 21):
+    base = _configured_port()
+    if _port_available(base):
+        return base
+    print(f"  端口 {base} 已被占用，正在寻找可用端口…")
+    for p in range(base + 1, base + 21):
         if _port_available(p):
             return p
     raise RuntimeError(
-        f"端口 {DEFAULT_PORT}~{DEFAULT_PORT + 20} 都被占用，"
+        f"端口 {base}~{base + 20} 都被占用，"
         f"可设置环境变量 DOCELL_PORT 指定其他端口"
     )
 
@@ -84,6 +104,8 @@ def _pick_port() -> int:
 def _open_browser_later(url: str, delay: float = 1.2):
     """服务起来后再开浏览器，避免打开过早显示连接失败。"""
     def _open():
+        if os.environ.get("DOCELL_NO_BROWSER"):
+            return
         time.sleep(delay)
         try:
             webbrowser.open(url)
@@ -108,7 +130,8 @@ def main():
         sys.exit(1)
 
     try:
-        from webapp.server import Handler, ThreadingHTTPServer, _cleanup_expired
+        from webapp.server import Handler, ThreadingHTTPServer
+        from webapp import share
     except Exception as e:
         print(f"  ✗ 加载服务失败：{type(e).__name__}: {e}")
         input("\n按回车键退出…")
@@ -121,8 +144,8 @@ def main():
         input("\n按回车键退出…")
         sys.exit(1)
 
-    host = "127.0.0.1"
-    _cleanup_expired()
+    share_cfg = share.load()
+    host = "0.0.0.0" if share_cfg.get("share_mode") else "127.0.0.1"
     try:
         server = ThreadingHTTPServer((host, port), Handler)
     except OSError as e:
@@ -131,6 +154,14 @@ def main():
         sys.exit(1)
 
     urls = _to_feature_urls(port)
+    if share_cfg.get("share_mode"):
+        lan = share.lan_addresses()
+        if lan:
+            print("  内网地址（发给同事）：")
+            for addr in lan:
+                print(f"    http://{addr}:{port}")
+        else:
+            print("  未检测到局域网地址，请确认已连接内网")
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
 

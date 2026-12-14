@@ -23,6 +23,24 @@
     </div>
   </header>
 
+  <!-- 访问地址：本机自用给本机地址，开了共享再多给内网地址 -->
+  <div class="addrbar" id="addrBar">
+    <span class="addr-label">访问地址</span>
+    <div class="addr-item">
+      <code id="addrLocal">http://127.0.0.1:8765</code>
+      <button class="btn small" id="btnCopyLocal">复制</button>
+    </div>
+    <span class="addr-sep">·</span>
+    <div class="addr-item" id="addrLanWrap" hidden>
+      <span class="addr-label">发给同事</span>
+      <input class="addr-select" id="addrLanSelect" list="addrLanList" placeholder="192.168.1.23:8765">
+      <datalist id="addrLanList"></datalist>
+      <button class="btn small primary" id="btnCopyLan">复制</button>
+    </div>
+    <span class="addr-hint" id="addrHint"></span>
+    <button class="btn small ghost" id="btnShareQuick" hidden>开启共享</button>
+  </div>
+
   <!-- 业务栏 -->
   <div class="bizbar">
     <label class="biz-label">当前业务</label>
@@ -188,6 +206,16 @@
 </div>
 
 <!-- ========== 设置弹窗 ========== -->
+<!-- ========== 访问口令 ========== -->
+<div class="modal auth-modal" id="authModal" hidden><div class="modal-box auth-box">
+  <div class="modal-head"><h3>需要访问口令</h3></div>
+  <p class="muted">这台电脑已开启内网共享，请输入管理员给你的访问口令。</p>
+  <label class="field"><span>访问口令</span>
+    <input type="password" id="authPassword" placeholder="输入后按回车"></label>
+  <div class="auth-error" id="authError"></div>
+  <div class="modal-foot"><button class="btn primary" id="btnAuthLogin">进入</button></div>
+</div></div>
+
 <div class="modal" id="settingsModal" hidden><div class="modal-box wide">
   <div class="modal-head"><h3>设置</h3><button class="modal-close" data-close="settingsModal">×</button></div>
   <div class="settings-tabs">
@@ -195,6 +223,7 @@
     <button class="stab" data-stab="fill">填充与校验</button>
     <button class="stab" data-stab="date">日期与编号</button>
     <button class="stab" data-stab="data">数据与备份</button>
+    <button class="stab" data-stab="share">内网共享</button>
   </div>
   <div class="settings-body">
     <div class="stab-pane active" id="stab-common">
@@ -247,6 +276,32 @@
       </div>
       <p class="muted">配置包包含设置、别名、识别规则、校验规则；可选包含历史数据。</p>
       <label class="check"><input type="checkbox" id="backupHistory"> 导出时包含历史数据</label>
+    </div>
+    <div class="stab-pane" id="stab-share">
+      <label class="check"><input type="checkbox" id="setShareMode"> 允许同一局域网的同事访问（内网共享）</label>
+      <p class="muted" style="margin:6px 0 10px">默认关闭，只监听本机 127.0.0.1。开启后服务会监听 0.0.0.0，<b>需重启服务生效</b>。</p>
+
+      <div class="row gap wrap">
+        <label class="field" style="flex:0 0 150px"><span>端口</span>
+          <input type="number" id="setSharePort" min="1" max="65535" value="8765"></label>
+        <label class="field" style="flex:1"><span>访问口令（至少 4 位，留空表示不修改）</span>
+          <input type="password" id="setSharePassword" placeholder="白名单之外的同事需要输入"></label>
+      </div>
+      <label class="check"><input type="checkbox" id="setClearPassword"> 清除现有口令（之后仅白名单可访问）</label>
+
+      <label class="field"><span>IP 白名单（每行一个，支持 192.168.1.0/24 这种网段；命中的免密）</span>
+        <textarea id="setWhitelist" rows="4" placeholder="192.168.1.0/24&#10;10.0.0.23"></textarea></label>
+
+      <label class="check"><input type="checkbox" id="setRemoteHostActions"> 允许同事远程触发"打开文件 / 打印"（默认关闭，开启后会在本机弹窗与打印）</label>
+
+      <div class="share-status" id="shareStatus"></div>
+      <div class="row gap" style="margin-top:10px">
+        <button class="btn small ghost" id="btnLogout" hidden>退出登录（清除本机记住的口令）</button>
+      </div>
+      <p class="muted" style="font-size:12px">
+        同事要能访问，需在同一网段、且本机防火墙放行该端口（Windows 首次启动会弹"是否允许访问"，选允许）。
+        内网模式下，同事看到的路径与文件都在你本机，删除、覆盖同样作用于本机目录。
+      </p>
     </div>
   </div>
   <div class="modal-foot"><button class="btn primary" id="btnSaveSettings">保存设置</button></div>

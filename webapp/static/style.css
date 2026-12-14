@@ -39,6 +39,29 @@ body{background:var(--bg);color:var(--text);font:14px/1.5 -apple-system,"Segoe U
 .status.on{color:var(--ok)}
 .status.off{color:var(--danger)}
 
+/* 访问地址栏 */
+.addrbar{display:flex;align-items:center;gap:10px;padding:7px 18px;background:var(--bg2);
+  border-bottom:1px dashed var(--line);flex-wrap:wrap;font-size:12px}
+.addr-label{color:var(--muted);white-space:nowrap;flex:0 0 auto}
+.addr-item{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:nowrap}
+.addr-item code{background:var(--bg);border:1px solid var(--line);border-radius:6px;
+  padding:3px 8px;font-size:12px;color:var(--accent);white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis;max-width:300px}
+.addr-select{background:var(--bg);border:1px solid var(--line);border-radius:6px;
+  padding:3px 6px;font-size:12px;color:var(--fg);width:230px;max-width:42vw}
+.addr-sep{color:var(--muted)}
+.addr-hint{color:var(--muted);font-size:12px}
+.addr-hint.warn{color:var(--warn, #d97706)}
+
+/* 访问口令遮罩：不可点外部关闭 */
+.auth-box{width:min(400px,92vw)}
+.auth-error{color:var(--danger);font-size:12px;min-height:18px;margin-top:6px}
+.share-status{margin-top:12px;padding:10px 12px;border:1px dashed var(--line);
+  border-radius:8px;font-size:12px;color:var(--muted);line-height:1.8}
+.share-status b{color:var(--fg)}
+.share-status .ok{color:var(--ok)}
+.share-status .warn{color:var(--danger)}
+
 /* 业务栏 */
 .bizbar{display:flex;align-items:center;gap:10px;padding:10px 18px;background:var(--card2);border-bottom:1px solid var(--line);flex-wrap:wrap}
 .biz-label{color:var(--muted);font-size:13px}

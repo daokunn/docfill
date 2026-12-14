@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from app_paths import APP_DIR, APP_VERSION
+from webapp import share
 from config.settings import get_settings
 from core.scanner import (
     scan_businesses, ordered_variable_names, extract_template_variable_specs,
@@ -1271,11 +1272,133 @@ def legacy_convert(body: dict, qs: dict) -> dict:
     return {"outcomes": outcomes, "business": business}
 
 
+# ---------------- 内网共享 ----------------
+
+def share_state(body: dict, qs: dict) -> dict:
+    """前端用来渲染地址栏、判断要不要弹登录框。"""
+    ip = str(body.get("_ip") or "127.0.0.1")
+    port = int(body.get("_port") or share.DEFAULT_PORT)
+    return {"state": share.public_state(ip, port)}
+
+
+def share_config(body: dict, qs: dict) -> dict:
+    """修改共享设置。改端口 / 开关共享需要重启服务，改口令与白名单即时生效。"""
+    ip = str(body.get("_ip") or "127.0.0.1")
+    port_now = int(body.get("_port") or share.DEFAULT_PORT)
+    cur = share.load()
+    updates: Dict[str, Any] = {}
+    need_restart = False
+
+    if "share_mode" in body:
+        want = bool(body.get("share_mode"))
+        if want != bool(cur.get("share_mode")):
+            need_restart = True
+        updates["share_mode"] = want
+
+    if "port" in body:
+        try:
+            port = int(body.get("port"))
+        except (TypeError, ValueError):
+            raise ValueError("端口必须是数字")
+        if not 1 <= port <= 65535:
+            raise ValueError("端口范围是 1-65535")
+        if port != int(cur.get("port") or share.DEFAULT_PORT):
+            need_restart = True
+        updates["port"] = port
+
+    if "allow_remote_host_actions" in body:
+        updates["allow_remote_host_actions"] = bool(body.get("allow_remote_host_actions"))
+
+    if "whitelist" in body:
+        updates["whitelist"] = share.normalize_whitelist(body.get("whitelist"))
+
+    if "password" in body:
+        password = str(body.get("password") or "")
+        if password and len(password) < 4:
+            raise ValueError("口令至少 4 位")
+        share.set_password(password)
+        share.reset_tokens()
+
+    share.save(updates)
+
+    # 开关共享模式同样让旧 token 失效，避免"关了又开"期间别人还留着通行证
+    if "share_mode" in updates:
+        share.reset_tokens()
+
+    return {
+        "ok": True,
+        "need_restart": need_restart,
+        "restart_hint": "端口或共享开关的改动需重启服务后生效" if need_restart else "",
+        "state": share.public_state(ip, port_now),
+    }
+
+
+def auth_login(body: dict, qs: dict) -> dict:
+    ip = str(body.get("_ip") or "127.0.0.1")
+    if not share.load().get("share_mode") or share.ip_allowed(ip):
+        return {"ok": True, "token": "", "free": True}
+    if not share.has_password():
+        raise ValueError("主机尚未设置访问口令，请联系管理员")
+    if not share.verify_password(str(body.get("password") or "")):
+        raise ValueError("口令不正确")
+    return {"ok": True, "token": share.issue_token()}
+
+
+def download_bundle(body: dict, qs: dict) -> dict:
+    """把本次生成的文件打成一个 zip，方便同事在内网直接下载。
+
+    只接受 OUTPUT_DIR 内的真实文件，路径越界一律忽略。
+    """
+    import zipfile
+
+    files = [str(f) for f in (body.get("files") or []) if f]
+    if not files:
+        raise ValueError("没有要打包的文件")
+
+    root = ws.OUTPUT_DIR.resolve()
+    picked = []
+    for item in files:
+        try:
+            path = Path(item).resolve()
+        except (OSError, ValueError):
+            continue
+        if path != root and root not in path.parents:
+            continue
+        if path.is_file():
+            picked.append(path)
+    if not picked:
+        raise ValueError("没有可打包的文件（可能已被移走）")
+
+    stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    bundle_dir = ws.OUTPUT_DIR / "_下载"
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+    zip_path = bundle_dir / f"生成结果_{stamp}.zip"
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        used = set()
+        for path in picked:
+            try:
+                arc = str(path.relative_to(root))
+            except ValueError:
+                arc = path.name
+            if arc in used:
+                arc = f"{path.stem}_{len(used)}{path.suffix}"
+            used.add(arc)
+            zf.write(path, arcname=arc)
+    return {"ok": True, "path": str(zip_path), "count": len(picked)}
+
+
+def auth_logout(body: dict, qs: dict) -> dict:
+    share.revoke_token(str(body.get("_token") or ""))
+    return {"ok": True}
+
+
 def health(body: dict, qs: dict) -> dict:
     from core.legacy_converter import detect_backends
+    st = share.load()
     return {
         "ok": True, "version": APP_VERSION,
         "mode": "workspace",
+        "share_mode": bool(st.get("share_mode")),
         "backends": detect_backends(),
         "templates_root": str(ws.TEMPLATES_DIR),
         "output_root": str(ws.OUTPUT_DIR),

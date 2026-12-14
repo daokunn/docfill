@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from webapp import api, workspace as ws
+from webapp import api, share, workspace as ws
 
 try:
     from http.server import ThreadingHTTPServer
@@ -48,6 +48,13 @@ BINARY_ROUTES = {
     "/api/config/restore": "content",
     "/api/legacy/convert": "files",
 }
+
+# 这些接口会在"运行服务的那台电脑"上执行动作（弹窗口、发打印任务），
+# 远程访问时默认不放开，避免同事一点就在你桌面上弹出 Word。
+HOST_ACTION_ROUTES = {"/api/open-folder", "/api/open-files", "/api/print"}
+
+# 共享设置只允许在主机上改，避免白名单里的人把口令或白名单改掉
+SHARE_ADMIN_ROUTES = {"/api/share/config"}
 
 
 def _first(qs, key, default=""):
@@ -110,6 +117,75 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             raise ValueError("请求体不是合法 JSON")
 
+    # ---------- 内网共享：来源判定与鉴权 ----------
+    # 这几个路径不拦：登录要能进，前端要能先问"要不要密码"。
+    OPEN_GET = {"/api/health", "/api/share/state"}
+    OPEN_POST = {"/api/auth/login", "/api/auth/logout"}
+
+    def _client_ip(self) -> str:
+        try:
+            return str(self.client_address[0])
+        except (IndexError, TypeError):
+            return "127.0.0.1"
+
+    def _request_token(self) -> str:
+        token = (self.headers.get("X-DocFill-Token") or "").strip()
+        if token:
+            return token
+        # 下载走浏览器跳转，带不了 header，允许 ?token= 传
+        try:
+            return (_first(parse_qs(urlparse(self.path).query), "token") or "").strip()
+        except Exception:
+            return ""
+
+    def _guard(self, path: str, is_post: bool = False) -> bool:
+        """通过返回 True；否则已写好响应并返回 False。"""
+        ip = self._client_ip()
+        is_local = share.is_local(ip)
+
+        if not share.load().get("share_mode"):
+            # 仅本机模式：socket 本就绑在 127.0.0.1，这里再兜一道
+            if is_local:
+                return True
+            self._send_json({"error": "当前为仅本机模式，未开启内网共享",
+                             "share_mode": False}, status=403)
+            return False
+
+        if path in SHARE_ADMIN_ROUTES and not is_local:
+            self._send_json({"error": "共享设置只能在运行服务的主机上修改"}, status=403)
+            return False
+
+        if path in self.OPEN_GET or path in self.OPEN_POST:
+            return True
+
+        if share.ip_allowed(ip):
+            return True
+
+        if not share.has_password():
+            self._send_json({
+                "error": "已开启内网共享但未设置访问口令，已拒绝非白名单访问",
+                "share_mode": True, "need_password": False,
+            }, status=403)
+            return False
+
+        if share.check_token(self._request_token()):
+            return True
+
+        self._send_json({"error": "需要访问口令", "need_password": True,
+                         "share_mode": True}, status=401)
+        return False
+
+    def _host_action_allowed(self) -> bool:
+        """打开目录/文件、打印都是"在主机上"的动作，远程默认不放行。"""
+        ip = self._client_ip()
+        if share.remote_host_actions_allowed(ip):
+            return True
+        self._send_json({
+            "error": "打开文件 / 打印只在主机上执行；远程请使用【下载】",
+            "host_only": True,
+        }, status=403)
+        return False
+
     # ---------- 路由表 ----------
     GET_ROUTES = {
         "/api/health": api.health,
@@ -123,6 +199,7 @@ class Handler(BaseHTTPRequestHandler):
         "/api/rules": api.rules_get,
         "/api/history": api.history_list,
         "/api/legacy/backends": api.legacy_backends,
+        "/api/share/state": api.share_state,
     }
 
     POST_ROUTES = {
@@ -166,6 +243,10 @@ class Handler(BaseHTTPRequestHandler):
         "/api/open-folder": api.open_folder,
         "/api/open-files": api.open_files_api,
         "/api/print": api.print_files_api,
+        "/api/auth/login": api.auth_login,
+        "/api/auth/logout": api.auth_logout,
+        "/api/share/config": api.share_config,
+        "/api/download/bundle": api.download_bundle,
     }
 
     def do_GET(self):
@@ -184,14 +265,21 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_file(target)
                 return
             if path == "/api/download":
+                if not self._guard(path):
+                    return
                 self._download(qs)
                 return
             handler = self.GET_ROUTES.get(path)
             if handler is None:
                 self._send_json({"error": "未知的 GET 路径: " + path}, status=404)
                 return
-            result = handler({}, qs)
+            if not self._guard(path):
+                return
+            result = handler({"_ip": self._client_ip(),
+                              "_port": self._server_port()}, qs)
             self._send_json(result)
+        except ValueError as e:
+            self._send_json({"error": str(e)}, status=400)
         except Exception as e:
             traceback.print_exc()
             self._send_json({"error": f"{type(e).__name__}: {e}"}, status=400)
@@ -206,11 +294,26 @@ class Handler(BaseHTTPRequestHandler):
             if handler is None:
                 self._send_json({"error": "未知的 POST 路径: " + path}, status=404)
                 return
+            if not self._guard(path, is_post=True):
+                return
+            if path in HOST_ACTION_ROUTES and not self._host_action_allowed():
+                return
+            body["_ip"] = self._client_ip()
+            body["_port"] = self._server_port()
+            body["_token"] = self._request_token()
             result = handler(body, qs)
             self._send_json(result)
+        except ValueError as e:
+            self._send_json({"error": str(e)}, status=400)
         except Exception as e:
             traceback.print_exc()
             self._send_json({"error": f"{type(e).__name__}: {e}"}, status=400)
+
+    def _server_port(self) -> int:
+        try:
+            return int(self.server.server_address[1])
+        except (AttributeError, IndexError, TypeError, ValueError):
+            return 0
 
     def _decode_binary(self, path, body):
         """把 base64 字段解码成 bytes，供 api 层落盘。"""
@@ -246,10 +349,31 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     ws.ensure_dirs()
     api.init_workspace_settings()
-    port = int(os.environ.get("DOCELL_PORT", os.environ.get("FILL_PORT", "8765")))
-    host = "127.0.0.1"
-    srv = ThreadingHTTPServer((host, port), Handler)
-    print(f"{APP_TITLE} 启动：http://{host}:{port}")
+    cfg = share.load()
+    port = int(os.environ.get("DOCELL_PORT")
+               or os.environ.get("FILL_PORT")
+               or cfg.get("port") or share.DEFAULT_PORT)
+    host = "0.0.0.0" if cfg.get("share_mode") else "127.0.0.1"
+    try:
+        srv = ThreadingHTTPServer((host, port), Handler)
+    except OSError as e:
+        print(f"启动失败：{host}:{port} 无法监听（{e}）。端口被占用时可用 "
+              f"DOCELL_PORT=9000 指定其他端口。")
+        raise SystemExit(1)
+
+    print(f"{APP_TITLE} 启动：http://127.0.0.1:{port}")
+    if cfg.get("share_mode"):
+        addrs = share.lan_addresses()
+        if addrs:
+            for addr in addrs:
+                print(f"  内网访问：http://{addr}:{port}")
+        else:
+            print("  内网访问：未检测到可用的局域网地址（可能还没连内网）")
+        print(f"  访问控制：白名单 {len(cfg.get('whitelist') or [])} 条"
+              + (f"，其余来源需口令" if cfg.get("password_hash")
+                 else "，未设口令（非白名单将被拒绝）"))
+    else:
+        print("  仅本机模式；要让同事访问，在界面【设置 → 内网共享】里开启")
     print(f"模板目录：{ws.TEMPLATES_DIR}")
     print(f"输出目录：{ws.OUTPUT_DIR}")
     print("按 Ctrl+C 停止服务")

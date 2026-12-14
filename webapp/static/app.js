@@ -25,12 +25,22 @@ function esc(s) {
 }
 async function api(path, opts = {}) {
   try {
-    const res = await fetch(path, opts);
+    const o = Object.assign({}, opts, { headers: authHeaders(opts.headers) });
+    const res = await fetch(path, o);
     const ct = res.headers.get('content-type') || '';
     if (ct.includes('application/json')) {
       const data = await res.json();
+      // 口令失效或被踢出：清掉本地 token，弹出登录框
+      if (res.status === 401 && data && data.need_password) {
+        setToken('');
+        showAuth('请输入访问口令');
+      }
       if (!res.ok && data.error) throw new Error(data.error);
       return data;
+    }
+    if (res.status === 401 || res.status === 403) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || '没有访问权限');
     }
     return res;
   } catch (e) {
@@ -56,7 +66,10 @@ function applyTheme(t) {
 function openModal(id) { $(id).hidden = false; }
 function closeModal(id) { $(id).hidden = true; }
 document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => closeModal(b.dataset.close));
-document.querySelectorAll('.modal').forEach(m => m.addEventListener('click', e => { if (e.target === m) m.hidden = true; }));
+document.querySelectorAll('.modal').forEach(m => m.addEventListener('click', e => {
+  // 口令框必须输完，点遮罩不关
+  if (e.target === m && m.id !== 'authModal') m.hidden = true;
+}));
 
 function askText(title, defVal = '') {
   return new Promise(resolve => {
@@ -94,17 +107,159 @@ $('btnConfirmNo').onclick = () => {
   const r = state.confirmResolve; state.confirmResolve = null; if (r) r(false);
 };
 
+/* ============ 内网共享 / 访问口令 ============ */
+const TOKEN_KEY = 'docfill.token';
+function getToken() { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (e) { return ''; } }
+function setToken(t) {
+  try { t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY); } catch (e) { /* ignore */ }
+}
+function authHeaders(extra) {
+  const h = Object.assign({}, extra || {});
+  const t = getToken();
+  if (t) h['X-DocFill-Token'] = t;
+  return h;
+}
+let shareState = null;
+
+function showAuth(msg) {
+  $('authError').textContent = msg || '';
+  openModal('authModal');
+  setTimeout(() => { try { $('authPassword').focus(); } catch (e) { /* ignore */ } }, 60);
+}
+
+async function copyText(text) {
+  if (!text) { toast('没有可复制的地址'); return; }
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch (e) {
+    // 内网 http 不是安全上下文，clipboard API 可能被禁，退回 execCommand
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); } catch (e2) { toast('复制失败，请手动选中地址'); ta.remove(); return; }
+    ta.remove();
+  }
+  toast('已复制：' + text, 2400);
+}
+
+function renderAddressBar(st) {
+  if (!st) return;
+  // 第一项永远显示"你现在打开的地址"：本机就是 127.0.0.1，同事打开就是内网地址
+  $('addrLocal').textContent = location.origin || st.local_url || ('http://127.0.0.1:' + (st.port || 8765));
+  const wrap = $('addrLanWrap'), sel = $('addrLanSelect'), hint = $('addrHint');
+  if (st.share_mode) {
+    wrap.hidden = false;
+    const urls = st.lan_urls || [];
+    // 用 datalist 而不是 select：自动探测不到时还能自己填（VPN/多网卡很常见）
+    $('addrLanList').innerHTML = urls.map(u => `<option value="${esc(u)}"></option>`).join('');
+    sel.value = urls[0] || st.primary_lan_url || '';
+    if (st.has_password) {
+      hint.textContent = (st.whitelist || []).length
+        ? `白名单 ${st.whitelist.length} 项免密，其余需口令`
+        : '其余同事需输入口令';
+      hint.className = 'addr-hint';
+    } else {
+      hint.textContent = '未设口令，只有白名单能进';
+      hint.className = 'addr-hint warn';
+    }
+    $('btnShareQuick').hidden = true;
+  } else {
+    wrap.hidden = true;
+    hint.textContent = '仅本机使用';
+    hint.className = 'addr-hint';
+    $('btnShareQuick').hidden = false;
+  }
+}
+
+async function loadShareState() {
+  try {
+    const r = await api('/api/share/state');
+    shareState = r.state || {};
+  } catch (e) {
+    shareState = null;
+  }
+  if (shareState) renderAddressBar(shareState);
+  return shareState || {};
+}
+
+async function doLogin() {
+  const pwd = $('authPassword').value;
+  if (!pwd) { $('authError').textContent = '请输入口令'; return; }
+  try {
+    const r = await postJSON('/api/auth/login', { password: pwd });
+    if (r.token) setToken(r.token);
+    $('authPassword').value = ''; $('authError').textContent = '';
+    closeModal('authModal');
+    await boot();
+  } catch (e) {
+    $('authError').textContent = e.message;
+  }
+}
+
+$('btnAuthLogin').onclick = doLogin;
+$('authPassword').addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
+$('btnCopyLocal').onclick = () => copyText(($('addrLocal').textContent || '').trim());
+$('btnCopyLan').onclick = () => {
+  const v = $('addrLanSelect').value;
+  if (!v) { toast('未检测到内网地址，请确认已连内网'); return; }
+  copyText(v);
+};
+$('btnShareQuick').onclick = () => openSettings('share');
+$('btnLogout').onclick = async () => {
+  try { await postJSON('/api/auth/logout', {}); } catch (e) { /* 忽略 */ }
+  setToken('');
+  location.reload();
+};
+
+function switchSettingsTab(name) {
+  const btn = document.querySelector(`.stab[data-stab="${name}"]`);
+  if (btn) btn.click();
+}
+
+function renderShareStatus(st) {
+  if (!st) return;
+  const bits = [];
+  bits.push(st.share_mode ? '当前：<b class="ok">内网共享已开启</b>' : '当前：<b>仅本机</b>（只有这台电脑能打开）');
+  if (st.share_mode) {
+    bits.push(st.has_password ? '口令：已设置' : '口令：<span class="warn">未设置（非白名单会被直接拒绝）</span>');
+    bits.push('白名单：' + ((st.whitelist || []).length ? esc(st.whitelist.join('、')) : '空'));
+    bits.push('内网地址：' + ((st.lan_urls || []).length ? esc(st.lan_urls.join('、')) : '未检测到'));
+  }
+  $('shareStatus').innerHTML = bits.join('<br>');
+}
+
+async function loadShareIntoForm() {
+  const st = await loadShareState();
+  $('setShareMode').checked = !!st.share_mode;
+  $('setSharePort').value = st.port || 8765;
+  $('setWhitelist').value = (st.whitelist || []).join('\n');
+  $('setRemoteHostActions').checked = !!st.allow_remote_host_actions;
+  $('setSharePassword').value = '';
+  $('setClearPassword').checked = false;
+  $('btnLogout').hidden = !(st.share_mode && st.is_local === false && getToken());
+  renderShareStatus(st);
+}
+
 /* ============ 初始化 ============ */
 async function init() {
+  // 先问共享状态：内网共享且没带 token 时，停在口令框，不要先打一堆接口
+  const st = await loadShareState();
+  if (st.need_password) { showAuth('请输入访问口令'); return; }
+  await boot();
+}
+
+async function boot() {
   try {
     const h = await api('/api/health');
-    const st = $('statusDot');
-    st.textContent = '● 已连接 v' + h.version; st.className = 'status on';
+    const el = $('statusDot');
+    el.textContent = '● 已连接 v' + h.version;
+    el.className = 'status on';
     $('pathInfo').textContent = '模板：' + h.templates_root + ' · 输出：' + h.output_root;
     const s = await api('/api/settings');
     state.settings = s.settings || {};
     applyTheme(state.settings.theme);
     await loadBusinesses();
+    await loadShareState();
   } catch (e) {
     $('statusDot').textContent = '● ' + e.message;
     $('statusDot').className = 'status off';
@@ -451,25 +606,50 @@ function showResult(r) {
   $('resultTitle').textContent = `生成结果：成功 ${okCount}，失败 ${failCount}`;
   let html = '';
   if (r.output_dir) html += `<div class="muted">输出目录：${esc(r.output_dir)}</div>`;
-  (r.items || []).forEach(i => {
+  const remote = !!(shareState && shareState.share_mode && shareState.is_local === false);
+  (r.items || []).forEach((i, idx) => {
+    const canDl = i.kind === 'ok' && i.path;
     html += `<div class="result-line ${i.kind === 'ok' ? 'ok' : 'err'}">
       <span>${i.kind === 'ok' ? '✓' : '✗'} ${esc(i.name)}</span>
-      <span class="muted">${esc(i.error || i.path || '')}</span></div>`;
+      <span class="muted">${esc(i.error || i.path || '')}</span>
+      ${canDl ? `<button class="btn small ghost" data-rowdl="${idx}">下载</button>` : ''}</div>`;
   });
   if (r.ledger_error) html += `<div class="result-line err"><span>移交清单</span><span>${esc(r.ledger_error)}</span></div>`;
   if (r.open_note) html += `<div class="muted">${esc(r.open_note)}</div>`;
   const actions = [];
-  if (r.output_dir) actions.push(`<button class="btn small primary" data-open="${esc(r.output_dir)}">打开输出目录</button>`);
   const okPaths = (r.items || []).filter(i => i.kind === 'ok' && i.path).map(i => i.path);
   if (okPaths.length) {
+    actions.push(`<button class="btn small primary" data-dlzip="1">下载全部（${okPaths.length} 个）</button>`);
+  }
+  if (!remote && r.output_dir) {
+    actions.push(`<button class="btn small" data-open="${esc(r.output_dir)}">打开输出目录</button>`);
+  }
+  if (!remote && okPaths.length) {
     actions.push(`<button class="btn small" data-ofiles="1">打开生成的文件（${okPaths.length}）</button>`);
     actions.push(`<button class="btn small" data-print="1">打印（${okPaths.length} 个）</button>`);
   }
   if (r.ledger) actions.push(`<button class="btn small" data-dl="${esc(r.ledger)}">下载台账</button>`);
+  if (remote) {
+    actions.push(`<div class="muted" style="font-size:12px;width:100%">打开与打印只在主机上执行，这里用【下载】拿到文件即可。</div>`);
+  }
   html += `<div class="result-actions">${actions.join('')}</div>`;
   $('resultBody').innerHTML = html;
   $('resultBody').querySelectorAll('[data-open]').forEach(b => b.onclick = () => openFolder(b.dataset.open));
   $('resultBody').querySelectorAll('[data-dl]').forEach(b => b.onclick = () => downloadPath(b.dataset.dl));
+  $('resultBody').querySelectorAll('[data-rowdl]').forEach(b => b.onclick = () => {
+    const item = (r.items || [])[parseInt(b.dataset.rowdl, 10)];
+    if (item && item.path) downloadPath(item.path);
+  });
+  const zipBtn = $('resultBody').querySelector('[data-dlzip]');
+  if (zipBtn) zipBtn.onclick = async () => {
+    zipBtn.disabled = true;
+    try {
+      const rr = await postJSON('/api/download/bundle', { files: okPaths });
+      if (rr.path) downloadPath(rr.path);
+      else toast(rr.error || '打包失败', 4000);
+    } catch (e) { toast('打包失败：' + e.message, 4000); }
+    finally { zipBtn.disabled = false; }
+  };
   const ofiles = $('resultBody').querySelector('[data-ofiles]');
   if (ofiles) ofiles.onclick = async () => {
     try {
@@ -499,7 +679,10 @@ async function openFolder(path) {
   catch (e) { toast('无法打开：' + e.message); }
 }
 function downloadPath(path) {
-  window.location = '/api/download?path=' + encodeURIComponent(path);
+  // 下载走浏览器跳转，带不上自定义 header，token 放 query（服务端两种都认）
+  const t = getToken();
+  window.location = '/api/download?path=' + encodeURIComponent(path)
+    + (t ? '&token=' + encodeURIComponent(t) : '');
 }
 
 /* ============ 模式切换 ============ */
@@ -773,7 +956,7 @@ async function generateBatch(scope) {
 }
 
 /* ============ 设置 ============ */
-$('btnSettings').onclick = async () => {
+async function openSettings(tab) {
   const r = await api('/api/settings');
   state.settings = r.settings || {};
   const s = state.settings;
@@ -793,8 +976,11 @@ $('btnSettings').onclick = async () => {
   $('setDateFormat').value = s.date_format || 'YYYY年M月D日';
   $('setNumberMode').value = s.number_manual_mode || 'once';
   renderAutoNumEditor(s.auto_number_fields || {});
+  await loadShareIntoForm();
   openModal('settingsModal');
-};
+  if (tab) switchSettingsTab(tab);
+}
+$('btnSettings').onclick = () => openSettings();
 document.querySelectorAll('.stab').forEach(b => b.onclick = () => {
   document.querySelectorAll('.stab').forEach(x => x.classList.toggle('active', x === b));
   document.querySelectorAll('.stab-pane').forEach(p => p.classList.toggle('active', p.id === 'stab-' + b.dataset.stab));
@@ -843,8 +1029,25 @@ $('btnSaveSettings').onclick = async () => {
     await postJSON('/api/settings', { settings: updates });
     state.settings = { ...state.settings, ...updates };
     applyTheme(updates.theme);
+
+    // 共享设置单独存：涉及监听地址，改完可能要重启
+    const shareBody = {
+      share_mode: $('setShareMode').checked,
+      port: parseInt($('setSharePort').value, 10) || 8765,
+      whitelist: $('setWhitelist').value,
+      allow_remote_host_actions: $('setRemoteHostActions').checked,
+    };
+    if ($('setClearPassword').checked) shareBody.password = '';
+    else if ($('setSharePassword').value.trim()) shareBody.password = $('setSharePassword').value.trim();
+    let restart = false;
+    try {
+      const sr = await postJSON('/api/share/config', shareBody);
+      restart = !!sr.need_restart;
+      if (sr.state) { shareState = sr.state; renderAddressBar(sr.state); }
+    } catch (e) { toast('共享设置未保存：' + e.message, 4000); }
+
     closeModal('settingsModal');
-    toast('设置已保存');
+    toast(restart ? '设置已保存；共享开关/端口需重启服务后生效' : '设置已保存', restart ? 5200 : 2600);
     loadVariables(); updateAutoNumInfoRefresh();
   } catch (e) { toast(e.message); }
 };

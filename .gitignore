@@ -48,6 +48,8 @@ config/settings.json
 config/settings.local.json
 config/user_rules.json
 config/user_variable_rules.json
+# 网页版内网共享设置（含口令哈希、白名单，属本机配置）
+config/webapp.json
 .docfill_backups/
 .docfill_state/
 debug.log
