@@ -40,6 +40,14 @@ else:
     APP_DIR = _PROJECT_ROOT
     BUNDLE_DIR = _PROJECT_ROOT
 
+# 测试 / 多实例隔离：DOCFILL_APP_DIR 可把全部可写数据（config、状态、模板、输出）
+# 指到另一个目录，仓库本身保持干净。只读资源仍从程序目录读取。
+_ENV_APP_DIR = os.environ.get("DOCFILL_APP_DIR", "").strip()
+if _ENV_APP_DIR:
+    APP_DIR = os.path.abspath(os.path.expanduser(_ENV_APP_DIR))
+    os.makedirs(APP_DIR, exist_ok=True)
+    BUNDLE_DIR = _PROJECT_ROOT
+
 
 def _resolve(folder: str, name: str, writable: bool) -> str:
     """

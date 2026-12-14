@@ -63,6 +63,10 @@ tests/**/test_output/
 tests/**/comprehensive_output/
 tests/**/screenshot_output/
 
+# 网页版工作区：上传的模板与生成结果（本地数据，不进版本库）
+templates/
+generated/
+
 # ---------- IDE / OS ----------
 .idea/
 .vscode/
