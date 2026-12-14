@@ -1,0 +1,320 @@
+"""内网共享与访问控制测试。
+
+分两层：
+
+* HTTP 层：共享状态接口、配置校验、打包下载、start.py 能否正常拉起服务；
+* 进程内：直接构造「来源 IP」调用 Handler._guard，覆盖白名单免密、口令
+  token、远程改配置被拒、远程触发打印被拒这些分支——这些用真实请求测不到，
+  因为测试机自己永远是 127.0.0.1。
+"""
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+import zipfile
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+# ---------------------------------------------------------------- 进程内夹具
+
+@pytest.fixture
+def share_env(tmp_path, monkeypatch):
+    """把 share 模块的配置与 token 都指到临时位置，避免碰仓库。"""
+    from webapp import share
+
+    monkeypatch.setattr(share, "CONFIG_PATH", tmp_path / "webapp.json")
+    monkeypatch.setattr(share, "_cache", None)
+    monkeypatch.setattr(share, "_tokens", {})
+    yield share
+    monkeypatch.setattr(share, "_cache", None)
+
+
+class FakeHandler:
+    """借用 Handler 的鉴权方法，但不走真实 socket。"""
+
+    def __init__(self, ip, headers=None, path="/api/businesses"):
+        from webapp.server import Handler
+
+        self._h = Handler
+        self.client_address = (ip, 54321)
+        self.headers = headers or {}
+        self.path = path
+        self.sent = None
+
+    def _send_json(self, obj, status=200):
+        self.sent = (status, obj)
+
+    def _send_bytes(self, *a, **k):  # pragma: no cover
+        self.sent = ("bytes", a)
+
+    # 把 Handler 上的方法借过来
+    def __getattr__(self, item):
+        attr = getattr(self._h, item)
+        if callable(attr):
+            return attr.__get__(self, FakeHandler)
+        return attr
+
+
+def _handler(ip, headers=None, path="/api/businesses"):
+    return FakeHandler(ip, headers, path)
+
+
+# ---------------------------------------------------------------- 单元：配置
+
+def test_default_is_local_only(share_env):
+    cfg = share_env.load()
+    assert cfg["share_mode"] is False
+    assert cfg["port"] == 8765
+    assert cfg["whitelist"] == []
+
+
+def test_whitelist_normalize_filters_bad_entries(share_env):
+    cleaned = share_env.normalize_whitelist(
+        "192.168.1.0/24\n\n 10.0.0.5 \nnot-an-ip\n192.168.1.9"
+    )
+    assert "192.168.1.0/24" in cleaned
+    assert "10.0.0.5/32" in cleaned
+    assert "192.168.1.9/32" in cleaned
+    assert all("not-an-ip" not in x for x in cleaned)
+
+
+def test_password_stored_as_hash(share_env):
+    share_env.save({"share_mode": True})
+    share_env.set_password("abcd1234")
+    raw = (share_env.CONFIG_PATH).read_text(encoding="utf-8")
+    assert "abcd1234" not in raw
+    assert share_env.verify_password("abcd1234") is True
+    assert share_env.verify_password("wrong") is False
+    assert share_env.has_password() is True
+
+    share_env.set_password("")
+    assert share_env.has_password() is False
+
+
+def test_whitelist_matching(share_env):
+    share_env.save({"share_mode": True, "whitelist": ["192.168.1.0/24"]})
+    assert share_env.ip_allowed("192.168.1.77") is True
+    assert share_env.ip_allowed("192.168.2.77") is False
+    assert share_env.ip_allowed("127.0.0.1") is True
+    assert share_env.ip_allowed("not-an-ip") is False
+
+
+# ---------------------------------------------------------------- 单元：鉴权
+
+def test_local_mode_rejects_remote(share_env):
+    h = _handler("192.168.1.50")
+    assert h._guard("/api/businesses") is False
+    assert h.sent[0] == 403
+
+
+def test_local_mode_allows_localhost(share_env):
+    h = _handler("127.0.0.1")
+    assert h._guard("/api/businesses") is True
+
+
+def test_whitelist_ip_needs_no_password(share_env):
+    share_env.save({"share_mode": True, "whitelist": ["192.168.1.0/24"]})
+    h = _handler("192.168.1.50")
+    assert h._guard("/api/businesses") is True
+    assert share_env.public_state("192.168.1.50")["need_password"] is False
+
+
+def test_outside_whitelist_needs_password(share_env):
+    share_env.save({"share_mode": True, "whitelist": ["192.168.1.0/24"]})
+    share_env.set_password("abcd1234")
+
+    h = _handler("10.1.2.3")
+    assert h._guard("/api/businesses") is False
+    assert h.sent[0] == 401 and h.sent[1]["need_password"] is True
+
+    token = share_env.issue_token()
+    h2 = _handler("10.1.2.3", headers={"X-DocFill-Token": token})
+    assert h2._guard("/api/businesses") is True
+
+    # token 也能从 query 传（下载走浏览器跳转，带不了 header）
+    h3 = _handler("10.1.2.3", path="/api/download?path=x&token=" + token)
+    assert h3._guard("/api/businesses") is True
+
+
+def test_expired_token_rejected(share_env):
+    share_env.save({"share_mode": True})
+    share_env.set_password("abcd1234")
+    token = share_env.issue_token()
+    share_env._tokens[token] = time.time() - 1
+    h = _handler("10.1.2.3", headers={"X-DocFill-Token": token})
+    assert h._guard("/api/businesses") is False
+    assert h.sent[0] == 401
+
+
+def test_shared_without_password_rejects_strangers(share_env):
+    """开了共享却忘了设口令：非白名单来源应被直接拒绝，而不是放进来。"""
+    share_env.save({"share_mode": True, "whitelist": ["192.168.1.0/24"]})
+    h = _handler("10.1.2.3")
+    assert h._guard("/api/businesses") is False
+    assert h.sent[0] == 403
+    assert "口令" in h.sent[1]["error"]
+
+
+def test_health_and_state_open_without_token(share_env):
+    """没登录也要能问"要不要密码"，否则前端没法显示登录框。"""
+    share_env.save({"share_mode": True})
+    share_env.set_password("abcd1234")
+    assert _handler("10.1.2.3")._guard("/api/share/state") is True
+    assert _handler("10.1.2.3")._guard("/api/health") is True
+
+
+def test_share_config_host_only(share_env):
+    share_env.save({"share_mode": True, "whitelist": ["192.168.1.0/24"]})
+    remote = _handler("192.168.1.50", path="/api/share/config")
+    assert remote._guard("/api/share/config") is False
+    assert remote.sent[0] == 403
+
+    local = _handler("127.0.0.1", path="/api/share/config")
+    assert local._guard("/api/share/config") is True
+
+
+def test_remote_host_actions_blocked_by_default(share_env):
+    share_env.save({"share_mode": True, "whitelist": ["192.168.1.0/24"]})
+    h = _handler("192.168.1.50")
+    assert h._host_action_allowed() is False
+    assert h.sent[0] == 403 and h.sent[1]["host_only"] is True
+
+    share_env.save({"allow_remote_host_actions": True})
+    assert _handler("192.168.1.50")._host_action_allowed() is True
+    # 本机永远允许
+    assert _handler("127.0.0.1")._host_action_allowed() is True
+
+
+def test_public_state_has_no_secret(share_env):
+    share_env.save({"share_mode": True, "whitelist": ["192.168.1.0/24"]})
+    share_env.set_password("abcd1234")
+    state = share_env.public_state("10.1.2.3", 8765)
+    assert "password_hash" not in state and "salt" not in state
+    assert state["need_password"] is True
+    assert state["local_url"].endswith(":8765")
+
+
+# ---------------------------------------------------------------- HTTP：接口
+
+def test_share_state_endpoint(api):
+    status, data = api.get("/api/share/state")
+    assert status == 200, data
+    st = data["state"]
+    for key in ("share_mode", "port", "has_password", "need_password",
+                "whitelist", "lan_addresses", "local_url", "is_local"):
+        assert key in st, key
+    assert st["is_local"] is True
+
+
+def test_share_config_roundtrip_and_validation(api):
+    status, data = api.post("/api/share/config", {
+        "whitelist": "192.168.5.0/24\n10.9.9.9",
+        "allow_remote_host_actions": True,
+        "port": 8765,
+    })
+    assert status == 200, data
+    assert data["state"]["whitelist"] == ["192.168.5.0/24", "10.9.9.9/32"]
+    assert data["state"]["allow_remote_host_actions"] is True
+
+    bad = api.post("/api/share/config", {"port": 70000})
+    assert bad[0] == 400 and "端口" in bad[1]["error"]
+
+    short = api.post("/api/share/config", {"password": "12"})
+    assert short[0] == 400 and "4 位" in short[1]["error"]
+
+    # 恢复默认，避免影响同 session 的其他用例
+    status, data = api.post("/api/share/config", {
+        "allow_remote_host_actions": False,
+        "whitelist": "",
+        "password": "",
+    })
+    assert status == 200 and data["state"]["whitelist"] == []
+
+
+def test_login_when_local_is_free(api):
+    status, data = api.post("/api/auth/login", {"password": "whatever"})
+    assert status == 200 and data["ok"] is True
+
+
+def test_download_bundle(api, app_dir):
+    gen = Path(app_dir) / "generated"
+    gen.mkdir(parents=True, exist_ok=True)
+    (gen / "_bundle_a.txt").write_text("aaa", encoding="utf-8")
+    (gen / "_bundle_b.txt").write_text("bbb", encoding="utf-8")
+
+    status, data = api.post("/api/download/bundle", {
+        "files": [str(gen / "_bundle_a.txt"), str(gen / "_bundle_b.txt"),
+                  "/etc/passwd"],
+    })
+    assert status == 200, data
+    zpath = Path(data["path"])
+    assert zpath.is_file() and data["count"] == 2
+    with zipfile.ZipFile(zpath) as zf:
+        names = zf.namelist()
+    assert any(n.endswith("_bundle_a.txt") for n in names)
+    assert not any("passwd" in n for n in names)
+
+    empty = api.post("/api/download/bundle", {"files": ["/etc/passwd"]})
+    assert empty[0] == 400
+
+
+# ---------------------------------------------------------------- 启动器冒烟
+
+def test_start_py_boots(tmp_path):
+    """start.py 是小白入口，必须能真正拉起服务（曾因引用已删函数而起不来）。"""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        port = int(s.getsockname()[1])
+
+    env = os.environ.copy()
+    env.update({
+        "DOCFILL_APP_DIR": str(tmp_path),
+        "DOCELL_PORT": str(port),
+        "DOCELL_NO_BROWSER": "1",
+        "PYTHONUNBUFFERED": "1",
+    })
+    proc = subprocess.Popen(
+        [sys.executable, str(ROOT / "start.py")],
+        cwd=str(ROOT), env=env,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    )
+    try:
+        base = f"http://127.0.0.1:{port}"
+        ready = False
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            if proc.poll() is not None:
+                break
+            try:
+                with urllib.request.urlopen(base + "/api/health", timeout=1) as r:
+                    if r.status == 200:
+                        ready = True
+                        break
+            except Exception:
+                time.sleep(0.2)
+        if not ready:
+            out = b""
+            try:
+                out = proc.stdout.read() or b""
+            except Exception:
+                pass
+            pytest.fail("start.py 未能启动服务：\n" + out.decode("utf-8", "replace")[-2000:])
+        with urllib.request.urlopen(base + "/api/health", timeout=3) as r:
+            data = json.loads(r.read())
+        assert data["ok"] is True
+        assert data["share_mode"] is False
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
