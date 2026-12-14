@@ -38,7 +38,7 @@ except ImportError:  # pragma: no cover
         daemon_threads = True
 
 APP_TITLE = "DocFill 本地服务"
-VERSION = "2.0.0"
+from app_paths import APP_VERSION as VERSION  # 与桌面端共用一个版本号
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 # 需要把 content_b64 解码为 bytes 的路由

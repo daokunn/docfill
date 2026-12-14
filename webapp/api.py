@@ -15,7 +15,7 @@ import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from app_paths import APP_DIR
+from app_paths import APP_DIR, APP_VERSION
 from config.settings import get_settings
 from core.scanner import (
     scan_businesses, ordered_variable_names, extract_template_variable_specs,
@@ -1274,7 +1274,7 @@ def legacy_convert(body: dict, qs: dict) -> dict:
 def health(body: dict, qs: dict) -> dict:
     from core.legacy_converter import detect_backends
     return {
-        "ok": True, "version": "2.0.0",
+        "ok": True, "version": APP_VERSION,
         "mode": "workspace",
         "backends": detect_backends(),
         "templates_root": str(ws.TEMPLATES_DIR),

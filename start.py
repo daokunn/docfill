@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-VERSION = "1.0.5"
+VERSION = "1.1.0"
 DEFAULT_PORT = int(os.environ.get("DOCELL_PORT", "8765"))
 BANNER = r"""
    ____       _   _  ___ _   _  _____
