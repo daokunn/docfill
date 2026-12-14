@@ -1,13 +1,14 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="ink">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>DocFill · 文档批量填充</title>
+<title>DocFill · 文档智能解析与批量填充</title>
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
 <div class="app">
+  <!-- 顶栏 -->
   <header class="topbar">
     <div class="brand">
       <span class="logo">D</span>
@@ -15,157 +16,306 @@
       <span class="brand-sub">文档智能解析与批量填充</span>
     </div>
     <div class="topbar-right">
-      <span id="backendStatus" class="backend-status">● 连接中…</span>
+      <span id="statusDot" class="status">● 连接中…</span>
+      <button class="btn ghost" id="btnSettings">⚙ 设置</button>
+      <button class="btn ghost" id="btnLegacy">老模板转换</button>
+      <button class="btn ghost icon" id="btnTheme" title="切换主题">◐</button>
     </div>
   </header>
 
-  <nav class="steps" id="stepNav">
-    <button class="step active" data-step="1"><span class="step-no">1</span>上传模板</button>
-    <button class="step" data-step="2"><span class="step-no">2</span>导入数据</button>
-    <button class="step" data-step="3"><span class="step-no">3</span>确认变量</button>
-    <button class="step" data-step="4"><span class="step-no">4</span>生成下载</button>
-  </nav>
+  <!-- 业务栏 -->
+  <div class="bizbar">
+    <label class="biz-label">当前业务</label>
+    <select id="bizSelect" class="biz-select"></select>
+    <button class="btn small" id="btnNewBiz">＋ 新建业务</button>
+    <button class="btn small danger-ghost" id="btnDelBiz">删除业务</button>
+    <span class="biz-meta" id="bizMeta"></span>
+    <div class="spacer"></div>
+    <div class="mode-tabs">
+      <button class="mode-tab active" data-mode="single">单人填充</button>
+      <button class="mode-tab" data-mode="batch">批量名单</button>
+    </div>
+  </div>
 
   <main class="main">
-    <!-- 步骤 1：上传模板 -->
-    <section class="panel active" id="panel1">
-      <div class="panel-head">
-        <h2>第一步 · 上传 Word / Excel 模板</h2>
-        <p>模板里用 <code>{{变量名}}</code> 标记要填的位置。可以同时上传多个模板，会为每个模板各生成一份文档。</p>
-      </div>
-      <div class="dropzone" id="tplDrop">
-        <div class="dz-icon">＋</div>
-        <div class="dz-text">点击选择 或 拖入模板文件</div>
-        <div class="dz-hint">支持 .docx / .xlsx / .wps / .et</div>
-        <input type="file" id="tplInput" multiple accept=".docx,.xlsx,.wps,.et" hidden>
-      </div>
-      <div id="tplList" class="file-list"></div>
-      <div class="tip-box">
-        <b>模板变量怎么写？</b>
-        <code>{{姓名}}</code>、<code>{{身份证号[6:14]}}</code>、<code>{{concat(姓名,'-',公司名)}}</code>
-        —— 支持切片、函数和表达式，和桌面版完全一致。
-      </div>
-    </section>
+    <!-- ==================== 单人模式 ==================== -->
+    <section class="pane active" id="paneSingle">
+      <div class="single-grid">
+        <!-- 左：模板与智能粘贴 -->
+        <div class="col-left">
+          <div class="card">
+            <div class="card-head">
+              <h3>模板</h3>
+              <button class="btn small" id="btnUploadTpl">＋ 上传模板</button>
+            </div>
+            <div id="tplList" class="tpl-list"><div class="empty">还没有模板，点右上角上传</div></div>
+          </div>
 
-    <!-- 步骤 2：导入数据 -->
-    <section class="panel" id="panel2">
-      <div class="panel-head">
-        <h2>第二步 · 导入人员数据</h2>
-        <p>两种录入方式，可以混用：直接粘贴文本智能识别，或导入 Excel / CSV 宽表。</p>
-      </div>
-      <div class="two-col">
-        <div class="card">
-          <h3>方式 A · 粘贴文本智能识别</h3>
-          <textarea id="pasteText" rows="9" placeholder="把原始通知/名单整段粘贴进来，例如：&#10;姓名：张三  身份证号：360700199001011234&#10;开始时间：2026-01-01 至 2026-03-31"></textarea>
-          <div class="row">
-            <input type="text" id="businessName" placeholder="业务名（可选，用于匹配专用规则）">
-            <button class="btn secondary" id="btnParse">智能识别</button>
+          <div class="card">
+            <div class="card-head">
+              <h3>智能粘贴</h3>
+              <label class="mini-check"><input type="checkbox" id="multiMode"> 多人</label>
+            </div>
+            <textarea id="pasteText" rows="7" placeholder="把整段客户资料粘进来，例如：&#10;姓名：张三  身份证号：360700199001011234&#10;手机号：13800138000&#10;激活日期：20260101"></textarea>
+            <div class="row gap">
+              <button class="btn secondary" id="btnParse">智能识别</button>
+              <button class="btn primary" id="btnParseFill" disabled>识别并填入</button>
+              <span class="muted" id="parseHint"></span>
+            </div>
+            <div id="parseResult" class="parse-result"></div>
           </div>
-          <div id="parseResult" class="parse-result"></div>
-          <button class="btn primary block" id="btnAddParsed" disabled>加入数据表格</button>
-        </div>
-        <div class="card">
-          <h3>方式 B · 导入 Excel / CSV 宽表</h3>
-          <div class="dropzone small" id="dataDrop">
-            <div class="dz-text">点击选择 或 拖入 .xlsx / .csv</div>
-            <input type="file" id="dataInput" accept=".xlsx,.xlsm,.csv,.txt" hidden>
-          </div>
-          <div id="importInfo" class="import-info"></div>
-          <div class="tip-box small">
-            第一行是列名，要和模板里的变量名对应（如列名「姓名」对应 <code>{{姓名}}</code>）。
-          </div>
-        </div>
-      </div>
-      <div class="card full">
-        <h3>数据表格 <span class="muted" id="rowCount">共 0 行</span></h3>
-        <div class="table-wrap"><table id="dataTable"><thead></thead><tbody></tbody></table></div>
-        <div class="row">
-          <button class="btn secondary" id="btnAddRow">＋ 添加空行</button>
-          <button class="btn danger-ghost" id="btnClearRows">清空</button>
-        </div>
-      </div>
-    </section>
 
-    <!-- 步骤 3：确认变量 -->
-    <section class="panel" id="panel3">
-      <div class="panel-head">
-        <h2>第三步 · 确认生成设置</h2>
-        <p>检查变量映射，设置文件命名方式和输出选项。</p>
-      </div>
-      <div class="card full">
-        <h3>模板识别到的变量</h3>
-        <div id="varSummary" class="var-summary"></div>
-      </div>
-      <div class="card full">
-        <h3>生成选项</h3>
-        <div class="form-grid">
-          <label class="field">
-            <span>文件命名</span>
-            <input type="text" id="nameTemplate" placeholder="留空则用姓名列，例如：期末成绩_{{姓名}}">
-          </label>
-          <label class="field">
-            <span>命名依据列</span>
-            <select id="nameField"><option value="">（不用）</option></select>
-          </label>
-          <label class="field">
-            <span>输出形态</span>
-            <select id="outputMode">
-              <option value="flat">平铺（所有文件放一起）</option>
-              <option value="folder">每人一个文件夹</option>
-            </select>
-          </label>
-          <label class="field">
-            <span>填充着色</span>
-            <select id="highlight">
-              <option value="">不着色（与模板一致，推荐）</option>
-              <option value="FF0000">红色</option>
-              <option value="0000FF">蓝色</option>
-              <option value="008000">绿色</option>
-              <option value="FFA500">橙色</option>
-            </select>
-          </label>
+          <div class="card">
+            <div class="card-head"><h3>历史 / 上次数据</h3></div>
+            <div class="row gap wrap">
+              <button class="btn small" id="btnApplyLast">应用上次数据</button>
+              <button class="btn small" id="btnSaveLast">存为上次数据</button>
+              <button class="btn small" id="btnHistory">历史记录</button>
+              <button class="btn small danger-ghost" id="btnNextCase">下一单（清空）</button>
+            </div>
+          </div>
         </div>
-        <label class="check"><input type="checkbox" id="shrinkFont" checked> 单元格溢出时自动缩小字号保住页数</label>
-        <div class="preview-box">
-          <span class="muted">文件名预览：</span><code id="filenamePreview">（先填数据）</code>
+
+        <!-- 右：变量表 -->
+        <div class="col-right">
+          <div class="card grow">
+            <div class="card-head">
+              <h3>变量表 <span class="muted" id="varCount"></span></h3>
+              <div class="row gap">
+                <input class="search" id="varSearch" placeholder="搜索变量…">
+                <button class="btn small secondary" id="btnPreview">试算</button>
+              </div>
+            </div>
+            <div class="table-wrap var-wrap">
+              <table class="var-table"><thead>
+                <tr><th class="c-group">分组</th><th class="c-name">变量</th><th class="c-val">值</th><th class="c-tag">来源</th></tr>
+              </thead><tbody id="varBody"></tbody></table>
+            </div>
+          </div>
+
+          <!-- 生成设置 -->
+          <div class="card">
+            <div class="card-head"><h3>生成设置</h3><span class="muted" id="autoNumInfo"></span></div>
+            <div class="form-grid">
+              <label class="field"><span>文件名模板</span>
+                <input id="nameTemplate" placeholder="如 {{姓名}}-{{激活日期}}，留空用模板原名"></label>
+              <label class="field"><span>输出形态</span>
+                <select id="outputMode">
+                  <option value="">自动（单模板文件/多模板文件夹）</option>
+                  <option value="flat">平铺</option>
+                  <option value="folder">每人一个文件夹</option>
+                </select></label>
+              <label class="field"><span>填充着色</span>
+                <select id="highlight">
+                  <option value="">不着色（与模板一致）</option>
+                  <option value="FF0000">红色</option>
+                  <option value="0000FF">蓝色</option>
+                  <option value="008000">绿色</option>
+                  <option value="FFA500">橙色</option>
+                </select></label>
+              <label class="field"><span>文件名预览</span>
+                <code id="filenamePreview" class="preview-line">—</code></label>
+            </div>
+            <div class="row gap wrap">
+              <label class="check"><input type="checkbox" id="shrinkFont" checked> 溢出时缩小字号保住页数</label>
+            </div>
+            <div class="row gap end">
+              <button class="btn primary big" id="btnGenerateSingle">生成文档</button>
+            </div>
+          </div>
         </div>
       </div>
     </section>
 
-    <!-- 步骤 4：生成下载 -->
-    <section class="panel" id="panel4">
-      <div class="panel-head">
-        <h2>第四步 · 生成并下载</h2>
-        <p>确认无误后生成。所有处理都在你自己的电脑上完成，文件不会上传。</p>
+    <!-- ==================== 批量模式 ==================== -->
+    <section class="pane" id="paneBatch">
+      <div class="card">
+        <div class="card-head">
+          <h3>名单批次</h3>
+          <div class="row gap">
+            <select id="batchSelect" class="small-select"></select>
+            <button class="btn small" id="btnNewBatch">＋ 新建</button>
+            <button class="btn small" id="btnRenameBatch">重命名</button>
+            <button class="btn small danger-ghost" id="btnDeleteBatch">删除</button>
+          </div>
+        </div>
+        <div class="row gap wrap">
+          <button class="btn secondary" id="btnImportRoster">导入 Excel/CSV</button>
+          <button class="btn secondary" id="btnPasteRoster">粘贴导入</button>
+          <button class="btn" id="btnAddRow">＋ 添加空行</button>
+          <button class="btn" id="btnBulkSet">批量设值</button>
+          <button class="btn" id="btnExport">导出名单</button>
+          <button class="btn" id="btnTrash">回收站</button>
+          <div class="spacer"></div>
+          <select id="batchFilter" class="small-select">
+            <option value="all">全部</option>
+            <option value="pending">待补充/未生成</option>
+            <option value="generated">已生成</option>
+          </select>
+        </div>
+        <div class="row gap wrap batch-gen-row">
+          <label class="check"><input type="checkbox" id="batchShrink" checked> 溢出缩字号</label>
+          <input class="search" id="batchNameTpl" placeholder="文件名模板（如 {{姓名}}）">
+          <div class="spacer"></div>
+          <button class="btn primary" id="btnGenSelected">生成选中行</button>
+          <button class="btn secondary" id="btnGenPending">生成未生成</button>
+        </div>
       </div>
-      <div class="card full center">
-        <div class="gen-summary" id="genSummary">已就绪</div>
-        <button class="btn primary big" id="btnGenerate">开始生成并下载</button>
-        <div id="genStatus" class="gen-status"></div>
-        <div id="genResult" class="gen-result"></div>
+
+      <div class="card grow">
+        <div class="card-head">
+          <h3>名单 <span class="muted" id="rosterCount"></span></h3>
+          <span class="muted" id="rosterHint"></span>
+        </div>
+        <div class="table-wrap roster-wrap">
+          <table class="roster-table"><thead id="rosterHead"></thead><tbody id="rosterBody"></tbody></table>
+        </div>
       </div>
     </section>
   </main>
 
+  <!-- 结果浮层 -->
+  <div class="result-panel" id="resultPanel" hidden>
+    <div class="result-head"><span id="resultTitle">生成结果</span>
+      <button class="btn small" id="btnCloseResult">关闭</button></div>
+    <div class="result-body" id="resultBody"></div>
+  </div>
+
   <footer class="footer">
-    <span>DocFill 本地网页版 · 数据仅在本地处理</span>
-    <button class="link" id="btnLegacy">老模板 .doc/.xls 转换</button>
+    <span>DocFill 本地网页版 · 数据仅在本机处理，不上传任何服务器</span>
+    <span id="pathInfo" class="muted"></span>
   </footer>
 </div>
 
-<!-- 老模板转换弹窗 -->
-<div class="modal" id="legacyModal" hidden>
-  <div class="modal-box">
-    <div class="modal-head"><h3>老模板转换</h3><button class="modal-close" id="legacyClose">×</button></div>
-    <p class="muted">把 .doc / .xls 转成新格式。转换在本机用 WPS / Office 完成。</p>
-    <div id="backendInfo" class="backend-info"></div>
-    <div class="dropzone small" id="legacyDrop">
-      <div class="dz-text">点击选择 .doc / .xls（可多选）</div>
-      <input type="file" id="legacyInput" multiple accept=".doc,.xls" hidden>
-    </div>
-    <div id="legacyResult" class="legacy-result"></div>
+<!-- ========== 设置弹窗 ========== -->
+<div class="modal" id="settingsModal" hidden><div class="modal-box wide">
+  <div class="modal-head"><h3>设置</h3><button class="modal-close" data-close="settingsModal">×</button></div>
+  <div class="settings-tabs">
+    <button class="stab active" data-stab="common">常用</button>
+    <button class="stab" data-stab="fill">填充与校验</button>
+    <button class="stab" data-stab="date">日期与编号</button>
+    <button class="stab" data-stab="data">数据与备份</button>
   </div>
-</div>
+  <div class="settings-body">
+    <div class="stab-pane active" id="stab-common">
+      <label class="field"><span>界面主题</span>
+        <select id="setTheme"><option value="ink">墨青</option><option value="light">明亮</option><option value="dark">深空</option><option value="sepia">护眼</option></select></label>
+      <label class="field"><span>重名策略</span>
+        <select id="setRename"><option value="append_seq">追加序号</option><option value="overwrite">覆盖</option><option value="skip">跳过</option></select></label>
+      <label class="check"><input type="checkbox" id="setOpenFolder"> 生成后自动打开输出目录</label>
+      <label class="check"><input type="checkbox" id="setClearAfter"> 生成后自动清空单人变量表</label>
+      <label class="check"><input type="checkbox" id="setOpenFiles"> 生成后用本机默认程序打开文档（需本机装有 Office/WPS）</label>
+      <label class="field"><span>打开范围</span>
+        <select id="setOpenFilesMode"><option value="all">全部生成的文件</option><option value="first">仅第一个文件</option></select></label>
+      <label class="check"><input type="checkbox" id="setAutoPrint"> 打开后自动打印</label>
+      <div class="row gap wrap">
+        <label class="field" style="flex:0 0 120px"><span>打印份数</span>
+          <input type="number" id="setPrintCopies" min="1" max="99" value="1"></label>
+        <label class="field" style="flex:1"><span>指定打印机（留空用系统默认）</span>
+          <input id="setPrinterName" placeholder="如 HP LaserJet M404"></label>
+      </div>
+      <div class="muted" style="font-size:12px">打印为“尽力而为”：Windows 走资源管理器打印动词，macOS/Linux 走 lp/lpr；失败不影响已生成的文件。</div>
+    </div>
+    <div class="stab-pane" id="stab-fill">
+      <label class="check"><input type="checkbox" id="setHighlight"> 生成前默认开启填充值着色</label>
+      <label class="check"><input type="checkbox" id="setValidation"> 生成前校验变量（身份证/手机号/邮箱等）</label>
+      <label class="check"><input type="checkbox" id="setBuiltin"> 内置校验自动套用（按变量名）</label>
+      <label class="check"><input type="checkbox" id="setShrink"> 单元格溢出时缩小字号保住页数</label>
+    </div>
+    <div class="stab-pane" id="stab-date">
+      <label class="field"><span>日期输出格式</span>
+        <select id="setDateFormat">
+          <option value="YYYY年M月D日">2026年1月1日</option>
+          <option value="YYYY-MM-DD">2026-01-01</option>
+          <option value="YYYYMMDD">20260101</option>
+          <option value="YYYY/MM/DD">2026/01/01</option>
+        </select></label>
+      <div class="field"><span>自动编号字段</span>
+        <div class="auto-num-editor">
+          <div id="autoNumRows"></div>
+          <button class="btn small" id="btnAddAutoNum">＋ 添加编号字段</button>
+        </div>
+      </div>
+      <label class="field"><span>手动改编号</span>
+        <select id="setNumberMode"><option value="once">仅本次生效</option><option value="book">同时推进账本</option></select></label>
+    </div>
+    <div class="stab-pane" id="stab-data">
+      <div class="row gap wrap">
+        <button class="btn secondary" id="btnBackup">导出配置包</button>
+        <label class="btn" style="cursor:pointer">导入配置包<input type="file" id="restoreInput" accept=".zip" hidden></label>
+        <button class="btn danger-ghost" id="btnClearHistory">清空历史数据</button>
+      </div>
+      <p class="muted">配置包包含设置、别名、识别规则、校验规则；可选包含历史数据。</p>
+      <label class="check"><input type="checkbox" id="backupHistory"> 导出时包含历史数据</label>
+    </div>
+  </div>
+  <div class="modal-foot"><button class="btn primary" id="btnSaveSettings">保存设置</button></div>
+</div></div>
+
+<!-- ========== 历史弹窗 ========== -->
+<div class="modal" id="historyModal" hidden><div class="modal-box">
+  <div class="modal-head"><h3>历史数据</h3><button class="modal-close" data-close="historyModal">×</button></div>
+  <div id="historyList" class="history-list"></div>
+</div></div>
+
+<!-- ========== 批量设值弹窗 ========== -->
+<div class="modal" id="bulkModal" hidden><div class="modal-box">
+  <div class="modal-head"><h3>批量设值</h3><button class="modal-close" data-close="bulkModal">×</button></div>
+  <label class="field"><span>字段</span><select id="bulkColumn"></select></label>
+  <label class="field"><span>统一值</span><input id="bulkValue"></label>
+  <label class="field"><span>作用范围</span>
+    <select id="bulkScope"><option value="all">全部行</option><option value="visible">当前筛选行</option><option value="selected">选中行</option></select></label>
+  <label class="check"><input type="checkbox" id="bulkSkipGen" checked> 跳过已生成行</label>
+  <div class="modal-foot"><button class="btn primary" id="btnDoBulk">应用</button></div>
+</div></div>
+
+<!-- ========== 粘贴导入名单弹窗 ========== -->
+<div class="modal" id="pasteRosterModal" hidden><div class="modal-box wide">
+  <div class="modal-head"><h3>粘贴导入名单</h3><button class="modal-close" data-close="pasteRosterModal">×</button></div>
+  <p class="muted">把多人的资料整段贴进来，会自动按人拆成多行加入当前批次；按姓名去重，已存在的只补空白项，不覆盖已有值。</p>
+  <textarea id="rosterPasteText" rows="11" placeholder="张三&#10;身份证号：360700199001011234&#10;手机号：13800138000&#10;激活日期：20260101&#10;&#10;李四&#10;身份证号：360700199202022345&#10;手机号：13900139000"></textarea>
+  <div id="rosterPasteHint" class="muted" style="margin-top:8px"></div>
+  <div class="modal-foot">
+    <button class="btn" id="btnRosterPasteParse">先识别看看</button>
+    <button class="btn primary" id="btnRosterPasteImport">识别并加入名单</button>
+  </div>
+</div></div>
+
+<!-- ========== 回收站弹窗 ========== -->
+<div class="modal" id="trashModal" hidden><div class="modal-box">
+  <div class="modal-head"><h3>回收站</h3><button class="modal-close" data-close="trashModal">×</button></div>
+  <div id="trashList" class="history-list"></div>
+</div></div>
+
+<!-- ========== 老模板转换弹窗 ========== -->
+<div class="modal" id="legacyModal" hidden><div class="modal-box">
+  <div class="modal-head"><h3>老模板转换</h3><button class="modal-close" data-close="legacyModal">×</button></div>
+  <p class="muted">把 .doc / .xls 转成 .docx / .xlsx，转换结果放到模板目录的「_已转换」业务下。需本机装有 WPS/Office。</p>
+  <div id="backendInfo" class="muted"></div>
+  <div class="dropzone small" id="legacyDrop"><div class="dz-text">点击选择 .doc / .xls（可多选）</div>
+    <input type="file" id="legacyInput" multiple accept=".doc,.xls" hidden></div>
+  <div id="legacyResult" class="legacy-result"></div>
+</div></div>
+
+<!-- ========== 通用输入弹窗 ========== -->
+<div class="modal" id="promptModal" hidden><div class="modal-box narrow">
+  <div class="modal-head"><h3 id="promptTitle">输入</h3><button class="modal-close" data-close="promptModal">×</button></div>
+  <input id="promptInput" class="prompt-input">
+  <div class="modal-foot"><button class="btn primary" id="btnPromptOk">确定</button></div>
+</div></div>
+
+<!-- ========== 通用确认弹窗（替代原生 confirm，避免阻塞）========== -->
+<div class="modal" id="confirmModal" hidden><div class="modal-box narrow">
+  <div class="modal-head"><h3 id="confirmTitle">确认</h3></div>
+  <div id="confirmMsg" class="confirm-msg"></div>
+  <div class="modal-foot">
+    <button class="btn" id="btnConfirmNo">取消</button>
+    <button class="btn primary" id="btnConfirmYes">确定</button>
+  </div>
+</div></div>
+
+<input type="file" id="tplInput" multiple accept=".docx,.xlsx,.wps,.et" hidden>
+<input type="file" id="rosterInput" accept=".xlsx,.xlsm,.csv,.txt" hidden>
 
 <div id="toast" class="toast" hidden></div>
 <script src="/static/app.js"></script>

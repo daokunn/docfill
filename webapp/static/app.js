@@ -1,25 +1,31 @@
-/* DocFill 本地网页版 · 前端逻辑 */
+/* DocFill 本地网页版 · 前端逻辑（工作区版） */
 'use strict';
 
-const API = '';
-let SESSION = '';
-let TEMPLATES = [];   // [{file, variables:[{name,optional}]}]
-let ROWS = [];        // [ {col: value} ]
-let HEADERS = [];     // 列名
-let PARSED = null;    // 最近一次智能解析结果
-
 const $ = (id) => document.getElementById(id);
+const state = {
+  biz: '',
+  businesses: [],
+  templates: [],
+  vars: [],            // [{name,value,required,optional,group,editable,rule_mode,...}]
+  autoNumbers: {},
+  settings: {},
+  roster: { batches: [], active: null, columns: [], key_field: '姓名', rows: [], filter: 'all' },
+  selected: new Set(),
+  parsed: null,
+  promptResolve: null,
+};
 
+/* ============ 基础 ============ */
 function toast(msg, ms = 2600) {
-  const t = $('toast');
-  t.textContent = msg; t.hidden = false;
-  clearTimeout(t._timer);
-  t._timer = setTimeout(() => { t.hidden = true; }, ms);
+  const t = $('toast'); t.textContent = msg; t.hidden = false;
+  clearTimeout(t._timer); t._timer = setTimeout(() => { t.hidden = true; }, ms);
 }
-
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+}
 async function api(path, opts = {}) {
   try {
-    const res = await fetch(API + path, opts);
+    const res = await fetch(path, opts);
     const ct = res.headers.get('content-type') || '';
     if (ct.includes('application/json')) {
       const data = await res.json();
@@ -29,297 +35,882 @@ async function api(path, opts = {}) {
     return res;
   } catch (e) {
     if (e.message && !e.message.includes('Failed to fetch')) throw e;
-    throw new Error('无法连接本地服务，请确认启动程序仍在运行');
+    throw new Error('无法连接本地服务，请确认程序仍在运行');
   }
 }
-
-/* 文件转 base64（去掉 data URL 前缀），后端统一走 JSON，零 multipart 依赖 */
+function postJSON(path, payload) {
+  return api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+}
 function fileToB64(file) {
   return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload  = () => resolve(String(reader.result).split(',')[1] || '');
-    reader.onerror = () => reject(new Error('读取文件失败：' + file.name));
-    reader.readAsDataURL(file);
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).split(',')[1] || '');
+    r.onerror = () => reject(new Error('读取文件失败：' + file.name));
+    r.readAsDataURL(file);
   });
 }
-function postJSON(path, payload) {
-  return api(path, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload)
+function applyTheme(t) {
+  document.documentElement.setAttribute('data-theme', t || 'ink');
+  $('setTheme').value = t || 'ink';
+}
+function openModal(id) { $(id).hidden = false; }
+function closeModal(id) { $(id).hidden = true; }
+document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => closeModal(b.dataset.close));
+document.querySelectorAll('.modal').forEach(m => m.addEventListener('click', e => { if (e.target === m) m.hidden = true; }));
+
+function askText(title, defVal = '') {
+  return new Promise(resolve => {
+    $('promptTitle').textContent = title;
+    $('promptInput').value = defVal;
+    state.promptResolve = resolve;
+    openModal('promptModal');
+    setTimeout(() => $('promptInput').focus(), 50);
   });
 }
+$('btnPromptOk').onclick = () => {
+  const v = $('promptInput').value.trim();
+  closeModal('promptModal');
+  if (state.promptResolve) { state.promptResolve(v); state.promptResolve = null; }
+};
+$('promptInput').addEventListener('keydown', e => { if (e.key === 'Enter') $('btnPromptOk').click(); });
 
-/* ---------- 步骤导航 ---------- */
-function gotoStep(n) {
-  document.querySelectorAll('.step').forEach(s =>
-    s.classList.toggle('active', +s.dataset.step === n));
-  document.querySelectorAll('.panel').forEach(p =>
-    p.classList.toggle('active', +p.id.replace('panel', '') === n));
+/* 自定义确认框：替代原生 confirm。
+   原生 confirm 是同步阻塞，在无头/嵌入浏览器中会冻结主线程，
+   导致正在进行中的 fetch 响应无法处理（表现为按钮卡住、结果不显示）。 */
+function askConfirm(title, msg) {
+  return new Promise(resolve => {
+    $('confirmTitle').textContent = title || '确认';
+    $('confirmMsg').textContent = msg || '';
+    state.confirmResolve = resolve;
+    openModal('confirmModal');
+  });
 }
-document.querySelectorAll('.step').forEach(b =>
-  b.addEventListener('click', () => gotoStep(+b.dataset.step)));
+$('btnConfirmYes').onclick = () => {
+  closeModal('confirmModal');
+  const r = state.confirmResolve; state.confirmResolve = null; if (r) r(true);
+};
+$('btnConfirmNo').onclick = () => {
+  closeModal('confirmModal');
+  const r = state.confirmResolve; state.confirmResolve = null; if (r) r(false);
+};
 
-/* ---------- 会话初始化 ---------- */
+/* ============ 初始化 ============ */
 async function init() {
   try {
     const h = await api('/api/health');
-    const st = $('backendStatus');
-    st.textContent = '● 服务已连接 v' + h.version;
-    st.className = 'backend-status on';
-    const s = await api('/api/session', { method: 'POST' });
-    SESSION = s.session_id;
-    $('backendInfo').textContent = h.backends.word || h.backends.excel
-      ? `本机转换组件：文字 ${h.backends.word || '无'} / 表格 ${h.backends.excel || '无'}`
-      : '本机未检测到 WPS/Office，老格式转换不可用（新格式不受影响）';
+    const st = $('statusDot');
+    st.textContent = '● 已连接 v' + h.version; st.className = 'status on';
+    $('pathInfo').textContent = '模板：' + h.templates_root + ' · 输出：' + h.output_root;
+    const s = await api('/api/settings');
+    state.settings = s.settings || {};
+    applyTheme(state.settings.theme);
+    await loadBusinesses();
   } catch (e) {
-    const st = $('backendStatus');
-    st.textContent = '● ' + e.message;
-    st.className = 'backend-status off';
+    $('statusDot').textContent = '● ' + e.message;
+    $('statusDot').className = 'status off';
   }
 }
 
-/* ---------- 步骤1：模板上传 ---------- */
-function setupDrop(zoneId, inputId, handler) {
-  const zone = $(zoneId), input = $(inputId);
-  zone.addEventListener('click', () => input.click());
-  input.addEventListener('change', () => { handler(input.files); input.value = ''; });
-  zone.addEventListener('dragover', e => { e.preventDefault(); zone.classList.add('drag'); });
-  zone.addEventListener('dragleave', () => zone.classList.remove('drag'));
-  zone.addEventListener('drop', e => {
-    e.preventDefault(); zone.classList.remove('drag'); handler(e.dataTransfer.files);
-  });
+/* ============ 业务 ============ */
+async function loadBusinesses() {
+  const r = await api('/api/businesses');
+  state.businesses = r.businesses || [];
+  const sel = $('bizSelect');
+  sel.innerHTML = state.businesses.map(b =>
+    `<option value="${esc(b.name)}">${esc(b.name)}（模板 ${b.template_count} · 变量 ${b.variable_count}）</option>`
+  ).join('') || '<option value="">（还没有业务，点「新建业务」）</option>';
+  if (state.businesses.length) {
+    const keep = state.businesses.find(b => b.name === state.biz) ? state.biz : state.businesses[0].name;
+    sel.value = keep;
+    await selectBusiness(keep);
+  } else {
+    state.biz = '';
+    state.templates = []; state.vars = [];
+    renderTemplates(); renderVars();
+    $('bizMeta').textContent = '';
+  }
 }
+$('bizSelect').onchange = () => selectBusiness($('bizSelect').value);
 
-async function handleTemplates(files) {
-  if (!files.length) return;
-  if (!SESSION) { const s = await api('/api/session', { method: 'POST' }); SESSION = s.session_id; }
-  toast('正在识别模板变量…');
+async function selectBusiness(name) {
+  state.biz = name;
+  state.selected.clear();
+  $('bizMeta').textContent = '';
+  await Promise.all([loadTemplates(), loadVariables()]);
+  await loadRoster();
+}
+$('btnNewBiz').onclick = async () => {
+  const name = await askText('新建业务名称');
+  if (!name) return;
   try {
-    for (const f of files) {
-      const r = await postJSON('/api/template/add', {
-        session_id: SESSION, filename: f.name, content_b64: await fileToB64(f)
-      });
-      TEMPLATES.push({ file: r.file, variables: r.variables });
-    }
-    renderTemplates();
-    toast(`已添加 ${files.length} 个模板`);
+    await postJSON('/api/business/create', { name });
+    toast('已创建业务：' + name);
+    await loadBusinesses();
+    $('bizSelect').value = name;
+    await selectBusiness(name);
   } catch (e) { toast(e.message); }
-}
+};
+$('btnDelBiz').onclick = async () => {
+  if (!state.biz) return;
+  if (!(await askConfirm('删除业务', `确定删除业务「${state.biz}」及其模板？\n（名单、编号等状态数据会保留）`))) return;
+  try { await postJSON('/api/business/delete', { name: state.biz }); await loadBusinesses(); }
+  catch (e) { toast(e.message); }
+};
 
+/* ============ 模板 ============ */
+async function loadTemplates() {
+  if (!state.biz) { state.templates = []; renderTemplates(); return; }
+  const r = await api('/api/template/list?business=' + encodeURIComponent(state.biz));
+  state.templates = r.templates || [];
+  renderTemplates();
+}
 function renderTemplates() {
   const box = $('tplList');
+  if (!state.templates.length) { box.innerHTML = '<div class="empty">还没有模板，点右上角上传</div>'; return; }
   box.innerHTML = '';
-  TEMPLATES.forEach((t, i) => {
+  state.templates.forEach(t => {
     const div = document.createElement('div');
-    div.className = 'file-item';
-    const names = t.variables.map(v => v.name).join('、') || '（无变量）';
-    div.innerHTML = `<span class="badge">${i + 1}</span>
-      <span class="fname">${esc(t.file)}</span>
-      <span class="fvars">${esc(names)}</span>
-      <button class="btn" title="移除">×</button>`;
-    div.querySelector('button').onclick = () => { TEMPLATES.splice(i, 1); renderTemplates(); };
+    div.className = 'tpl-item';
+    const vars = t.error ? '解析失败：' + t.error : (t.variables.map(v => v.name).join('、') || '（无变量）');
+    div.innerHTML = `<span class="fname">${esc(t.file)}</span><span class="fvars">${esc(vars)}</span>
+      <button class="del" title="删除">×</button>`;
+    div.querySelector('.del').onclick = async () => {
+      if (!(await askConfirm('删除模板', '删除模板 ' + t.file + '？'))) return;
+      await postJSON('/api/template/delete', { business: state.biz, file: t.file });
+      await loadTemplates(); await loadVariables(); loadBusinesses();
+    };
     box.appendChild(div);
   });
-  renderVarSummary();
-  updateNameField();
 }
-
-function esc(s) {
-  return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-}
-
-/* ---------- 步骤2：数据 ---------- */
-$('btnParse').onclick = async () => {
-  const text = $('pasteText').value.trim();
-  if (!text) { toast('请先粘贴文本'); return; }
-  toast('正在识别…');
+$('btnUploadTpl').onclick = () => $('tplInput').click();
+$('tplInput').onchange = async () => {
+  const files = Array.from($('tplInput').files); $('tplInput').value = '';
+  if (!files.length || !state.biz) { if (!state.biz) toast('请先新建业务'); return; }
+  toast('正在上传并识别变量…');
   try {
-    PARSED = await api('/api/parse', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, business: $('businessName').value.trim() })
-    });
-    const box = $('parseResult');
-    const fields = PARSED.fields || [];
-    box.innerHTML = fields.length
-      ? fields.map(f => `<span class="pill"><b>${esc(f.label)}</b>${esc(f.value)}</span>`).join('')
-      : '<span class="muted">没有识别到字段，可以手动在表格里填写</span>';
-    if (PARSED.rule_errors && PARSED.rule_errors.length)
-      box.innerHTML += `<div class="muted">规则提示：${esc(PARSED.rule_errors.join('；'))}</div>`;
-    $('btnAddParsed').disabled = fields.length === 0;
+    for (const f of files) {
+      await postJSON('/api/template/upload', { business: state.biz, filename: f.name, content_b64: await fileToB64(f) });
+    }
+    await loadTemplates(); await loadVariables(); loadBusinesses();
+    toast('已上传 ' + files.length + ' 个模板');
   } catch (e) { toast(e.message); }
 };
 
-$('btnAddParsed').onclick = () => {
-  if (!PARSED) return;
-  const row = {};
-  (PARSED.fields || []).forEach(f => { row[f.field] = f.value; });
-  addRows([row]);
-  PARSED = null;
-  $('btnAddParsed').disabled = true;
-  $('pasteText').value = '';
-  $('parseResult').innerHTML = '';
-  toast('已加入表格');
-};
-
-async function handleDataFile(files) {
-  if (!files.length) return;
-  if (!SESSION) { const s = await api('/api/session', { method: 'POST' }); SESSION = s.session_id; }
-  const f = files[0];
-  toast('正在读取表格…');
-  try {
-    const r = await postJSON('/api/table/import', {
-      session_id: SESSION, filename: f.name, content_b64: await fileToB64(f)
-    });
-    HEADERS = r.header.slice();
-    addRows(r.rows.map(rowArr => {
-      const o = {}; HEADERS.forEach((h, i) => o[h] = rowArr[i] ?? ''); return o;
-    }));
-    $('importInfo').innerHTML = `已导入 <b>${r.rows.length}</b> 行 · ${esc(r.kind)}` +
-      (r.warnings && r.warnings.length ? `<div class="muted">${esc(r.warnings.join('；'))}</div>` : '');
-    toast(`导入 ${r.rows.length} 行`);
-  } catch (e) { toast(e.message); }
+/* ============ 变量表（单人） ============ */
+async function loadVariables() {
+  if (!state.biz) { state.vars = []; state.autoNumbers = {}; renderVars(); return; }
+  const r = await api('/api/variables/state?business=' + encodeURIComponent(state.biz));
+  state.vars = r.variables || [];
+  state.autoNumbers = r.auto_numbers || {};
+  $('bizMeta').textContent = `模板 ${r.template_count} 个 · 变量 ${state.vars.length} 个`;
+  renderVars();
+  updateAutoNumInfo();
 }
 
-function addRows(rows) {
-  rows.forEach(r => ROWS.push(r));
-  // 收集所有列名
-  rows.forEach(r => Object.keys(r).forEach(k => { if (!HEADERS.includes(k)) HEADERS.push(k); }));
-  renderTable();
-  updateNameField();
-  updateFilenamePreview();
-}
-
-function renderTable() {
-  const table = $('dataTable');
-  table.querySelector('thead').innerHTML = '<tr>' +
-    HEADERS.map((h, i) => `<th>${esc(h)}<button class="link" data-col="${i}" title="删除列">×</button></th>`).join('') +
-    '<th></th></tr>';
-  table.querySelectorAll('thead .link').forEach(b => b.onclick = () => {
-    const col = HEADERS[+b.dataset.col];
-    HEADERS = HEADERS.filter(h => h !== col);
-    ROWS.forEach(r => delete r[col]);
-    renderTable(); updateNameField();
+function renderVars() {
+  const body = $('varBody');
+  const q = ($('varSearch').value || '').trim().toLowerCase();
+  const rows = state.vars.filter(v => !q || v.name.toLowerCase().includes(q));
+  $('varCount').textContent = `（共 ${state.vars.length} 个）`;
+  if (!rows.length) { body.innerHTML = '<tr><td colspan="4" class="empty">没有变量</td></tr>'; return; }
+  let lastGroup = '';
+  let html = '';
+  rows.forEach(v => {
+    const showGroup = v.group !== lastGroup;
+    lastGroup = v.group;
+    const tag = v.kind === 'aux' ? '<span class="tag aux">辅助</span>'
+      : v.rule_mode === 'formula' ? '<span class="tag formula">公式</span>'
+        : (state.autoNumbers[v.name] !== undefined ? '<span class="tag auto">自动编号</span>' : '');
+    const val = v.editable
+      ? `<input data-name="${esc(v.name)}" value="${esc(v.value)}" placeholder="点击填写">`
+      : `<input data-name="${esc(v.name)}" value="${esc(v.value)}" readonly title="自动计算，只读" style="opacity:.7">`;
+    html += `<tr class="${v.required ? 'req' : ''}">
+      <td class="c-group">${showGroup ? esc(v.group) : ''}</td>
+      <td class="c-name">${esc(v.name)}${v.optional ? '<span class="muted">（可选）</span>' : ''}</td>
+      <td class="c-val">${val}</td>
+      <td class="c-tag">${tag}</td>
+    </tr>`;
   });
-  const tbody = table.querySelector('tbody');
-  tbody.innerHTML = ROWS.map((r, ri) => '<tr>' +
-    HEADERS.map(h => `<td><input value="${esc(r[h] ?? '')}" data-r="${ri}" data-c="${esc(h)}"></td>`).join('') +
-    `<td><button class="link" data-del="${ri}">×</button></td></tr>`).join('');
-  tbody.querySelectorAll('input').forEach(inp => inp.oninput = () => {
-    ROWS[+inp.dataset.r][inp.dataset.c] = inp.value;
-    updateFilenamePreview();
+  body.innerHTML = html;
+  body.querySelectorAll('input').forEach(inp => {
+    inp.oninput = () => {
+      const v = state.vars.find(x => x.name === inp.dataset.name);
+      if (v) v.value = inp.value;
+      debouncePreview();
+    };
   });
-  tbody.querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
-    ROWS.splice(+b.dataset.del, 1); renderTable(); updateFilenamePreview();
-  });
-  $('rowCount').textContent = `共 ${ROWS.length} 行`;
+}
+$('varSearch').oninput = renderVars;
+
+function collectValues() {
+  const o = {};
+  state.vars.forEach(v => { o[v.name] = v.value == null ? '' : String(v.value); });
+  return o;
 }
 
-$('btnAddRow').onclick = () => { addRows([{}]); };
-$('btnClearRows').onclick = () => {
-  ROWS = []; HEADERS = []; renderTable(); updateNameField(); updateFilenamePreview();
-};
-
-/* ---------- 步骤3：设置 ---------- */
-function renderVarSummary() {
-  const box = $('varSummary');
-  const all = [];
-  TEMPLATES.forEach(t => t.variables.forEach(v => {
-    if (!all.find(x => x.name === v.name)) all.push(v);
-  }));
-  box.innerHTML = all.length
-    ? all.map(v => `<span class="var-chip ${v.optional ? 'optional' : ''}">${esc(v.name)}${v.optional ? '（可选）' : ''}</span>`).join('')
-    : '<span class="muted">上传模板后会显示</span>';
+let previewTimer = null;
+function debouncePreview() {
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(updateFilenamePreview, 400);
 }
-
-function updateNameField() {
-  const sel = $('nameField');
-  const cur = sel.value;
-  sel.innerHTML = '<option value="">（不用）</option>' +
-    HEADERS.map(h => `<option value="${esc(h)}">${esc(h)}</option>`).join('');
-  if (HEADERS.includes(cur)) sel.value = cur;
-  else if (HEADERS.includes('姓名')) sel.value = '姓名';
-}
-
 async function updateFilenamePreview() {
   const tpl = $('nameTemplate').value.trim();
   const code = $('filenamePreview');
-  if (!tpl || !ROWS.length) { code.textContent = '（先填数据）'; return; }
+  if (!tpl) { code.textContent = '—（用模板原名）'; return; }
   try {
-    const r = await api('/api/filename', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ template: tpl, variables: ROWS[0], template_rel_path: '' })
-    });
-    code.textContent = r.filename;
+    const r = await postJSON('/api/filename', { template: tpl, variables: collectValues(), business: state.biz });
+    code.textContent = r.ok ? r.filename : '模板有误：' + (r.error || '');
   } catch (e) { code.textContent = '预览失败'; }
 }
 $('nameTemplate').addEventListener('input', updateFilenamePreview);
-$('nameField').addEventListener('change', updateFilenamePreview);
 
-/* ---------- 步骤4：生成 ---------- */
-$('btnGenerate').onclick = async () => {
-  if (!TEMPLATES.length) { toast('请先上传模板'); gotoStep(1); return; }
-  if (!ROWS.length) { toast('请先导入数据'); gotoStep(2); return; }
-  const btn = $('btnGenerate');
-  btn.disabled = true; btn.textContent = '正在生成…';
-  $('genStatus').textContent = '处理中，请稍候…';
-  $('genResult').innerHTML = '';
+async function previewValues() {
+  if (!state.biz) return;
   try {
-    const payload = {
-      session_id: SESSION,
-      rows: ROWS,
-      template_files: TEMPLATES.map(t => t.file),
-      name_template: $('nameTemplate').value.trim(),
-      name_field: $('nameField').value,
-      output_mode: $('outputMode').value,
-      highlight_color: $('highlight').value || null,
-      shrink_font: $('shrinkFont').checked
-    };
-    const res = await fetch(API + '/api/generate', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
+    const r = await postJSON('/api/variables/preview', { business: state.biz, values: collectValues() });
+    const changed = state.vars.filter(v => {
+      const nv = r.values[v.name];
+      return nv !== undefined && String(nv) !== String(v.value) && v.editable === false || (nv !== undefined && String(nv) !== String(v.value));
     });
-    if (!res.ok) {
-      const d = await res.json().catch(() => ({}));
-      throw new Error(d.error || '生成失败');
+    const lines = state.vars.filter(v => !v.editable).map(v => `${v.name} = ${r.values[v.name] ?? ''}`);
+    if (r.rule_errors && r.rule_errors.length) {
+      toast('公式/编号问题：' + r.rule_errors.map(e => e[0] + '：' + e[1]).join('；'), 4000);
+    } else {
+      toast(lines.length ? '试算：' + lines.slice(0, 4).join('，') : '试算完成，无自动计算项');
     }
-    const report = JSON.parse(res.headers.get('X-Report') || '{}');
-    const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url; a.download = 'DocFill-results.zip'; a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    // 把公式值回填到只读格显示
+    state.vars.forEach(v => { if (!v.editable && r.values[v.name] !== undefined) v.value = r.values[v.name]; });
+    renderVars();
+  } catch (e) { toast(e.message); }
+}
+$('btnPreview').onclick = previewValues;
 
-    $('genStatus').textContent = `完成：成功 ${report.success} 个` +
-      (report.gen_failures ? `，失败 ${report.gen_failures} 个` : '');
-    $('genResult').innerHTML = (report.items || []).map(i =>
-      `<div class="${i.kind === 'ok' ? 'ok' : 'err'}">${i.kind === 'ok' ? '✓' : '✗'} ${esc(i.name)}${i.error ? ' — ' + esc(i.error) : ''}</div>`
-    ).join('');
-    toast('已下载结果压缩包');
-  } catch (e) {
-    $('genStatus').textContent = '生成失败：' + e.message;
-    toast(e.message);
-  } finally {
-    btn.disabled = false; btn.textContent = '开始生成并下载';
+/* ============ 智能粘贴 ============ */
+$('btnParse').onclick = () => doParse(false);
+$('btnParseFill').onclick = () => doParse(true);
+async function doParse(autoFill) {
+  const text = $('pasteText').value.trim();
+  if (!text) { toast('请先粘贴文本'); return; }
+  try {
+    const r = await postJSON('/api/parse', { text, business: state.biz, multi: $('multiMode').checked });
+    state.parsed = r;
+    const box = $('parseResult');
+    if (r.multi) {
+      const blocks = r.results || [];
+      box.innerHTML = blocks.map((b, i) => {
+        const fs = (b.fields || []).map(f => `<span class="pill">${esc(f.label)}${esc(f.value)}</span>`).join('');
+        return `<div class="parse-block"><div class="muted">第 ${i + 1} 人（${(b.fields || []).length} 项）</div>${fs}</div>`;
+      }).join('');
+      $('parseHint').textContent = `识别到 ${blocks.length} 人`;
+      $('btnParseFill').disabled = blocks.length === 0;
+    } else {
+      const fields = r.fields || [];
+      box.innerHTML = fields.map(f =>
+        `<span class="pill ${f.in_template === false ? 'unused' : ''} ${f.conflict ? 'conflict' : ''}"><b>${esc(f.label)}</b>${esc(f.value)}${f.in_template === false ? '（模板无）' : ''}</span>`
+      ).join('') || '<span class="muted">没有识别到字段</span>';
+      if (r.rule_errors && r.rule_errors.length)
+        box.innerHTML += `<div class="muted">规则提示：${esc(r.rule_errors.join('；'))}</div>`;
+      $('parseHint').textContent = `识别到 ${fields.length} 项`;
+      $('btnParseFill').disabled = fields.length === 0;
+    }
+    if (autoFill) fillParsed();
+  } catch (e) { toast(e.message); }
+}
+function fillParsed() {
+  if (!state.parsed) return;
+  if (state.parsed.multi) {
+    if (!state.biz) { toast('请先选择业务'); return; }
+    $('rosterPasteText').value = $('pasteText').value;
+    document.querySelector('.mode-tab[data-mode="batch"]').click();
+    $('rosterPasteHint').textContent = `已识别 ${(state.parsed.results || []).length} 人，点「识别并加入名单」写入当前批次`;
+    openModal('pasteRosterModal');
+    return;
   }
+  const fields = state.parsed.fields || [];
+  let filled = 0;
+  fields.forEach(f => {
+    const v = state.vars.find(x => x.name === f.field || x.name === f.label);
+    if (v && f.in_template !== false) { v.value = f.value; filled++; }
+  });
+  renderVars();
+  updateFilenamePreview();
+  toast(`已填入 ${filled} 个变量`);
+}
+$('btnParseFill').onclick = fillParsed;
+
+/* ============ 历史 / 上次 / 下一单 ============ */
+$('btnApplyLast').onclick = async () => {
+  if (!state.biz) return;
+  const r = await postJSON('/api/variables/apply-last', { business: state.biz });
+  const vals = r.values || {};
+  if (!Object.keys(vals).length) { toast('还没有上次数据'); return; }
+  state.vars.forEach(v => { if (vals[v.name] !== undefined) v.value = vals[v.name]; });
+  renderVars(); updateFilenamePreview();
+  toast('已应用上次数据');
+};
+$('btnSaveLast').onclick = async () => {
+  if (!state.biz) return;
+  await postJSON('/api/variables/save-last', { business: state.biz, values: collectValues() });
+  toast('已保存为上次数据');
+};
+$('btnNextCase').onclick = async () => {
+  if (!state.biz) return;
+  await postJSON('/api/variables/save-last', { business: state.biz, values: collectValues() });
+  state.vars.forEach(v => { if (v.editable) v.value = ''; });
+  renderVars(); updateFilenamePreview();
+  toast('已清空（上次数据已保存）');
+};
+$('btnHistory').onclick = async () => {
+  if (!state.biz) return;
+  const r = await api('/api/history?business=' + encodeURIComponent(state.biz));
+  const list = $('historyList');
+  const recs = r.records || [];
+  if (!recs.length) { list.innerHTML = '<div class="empty">暂无历史记录</div>'; }
+  else {
+    list.innerHTML = recs.map(rec => {
+      const nm = rec.name || rec.values && (rec.values['姓名'] || rec.values['客户名']) || '记录';
+      return `<div class="hist-item"><div><div class="hi-main">${esc(nm)}</div>
+        <div class="hi-sub">${esc(rec.time || '')} · ${Object.keys(rec.values || {}).length} 项</div></div>
+        <button class="btn small primary" data-id="${esc(rec.id)}">载入</button></div>`;
+    }).join('');
+    list.querySelectorAll('[data-id]').forEach(b => b.onclick = async () => {
+      const rr = await postJSON('/api/history/restore', { business: state.biz, record_id: b.dataset.id });
+      state.vars.forEach(v => { if (rr.values[v.name] !== undefined) v.value = rr.values[v.name]; });
+      renderVars(); updateFilenamePreview(); closeModal('historyModal');
+      toast(Object.keys(rr.numbers || {}).length ? '已载入历史（原编号已锁定）' : '已载入历史');
+    });
+  }
+  openModal('historyModal');
 };
 
-/* ---------- 老模板转换 ---------- */
-$('btnLegacy').onclick = () => { $('legacyModal').hidden = false; };
-$('legacyClose').onclick = () => { $('legacyModal').hidden = true; };
-setupDrop('legacyDrop', 'legacyInput', async files => {
-  if (!SESSION) { const s = await api('/api/session', { method: 'POST' }); SESSION = s.session_id; }
-  const payload = { session_id: SESSION, files: [] };
+/* ============ 自动编号提示 ============ */
+function updateAutoNumInfo() {
+  const fields = Object.keys(state.autoNumbers || {});
+  $('autoNumInfo').textContent = fields.length
+    ? '自动编号：' + fields.map(f => `${f}→${state.autoNumbers[f] || '起始'}`).join('，')
+    : '';
+}
+
+/* ============ 单人生成 ============ */
+$('btnGenerateSingle').onclick = async () => {
+  if (!state.biz) { toast('请先选择业务'); return; }
+  if (!state.templates.length) { toast('请先上传模板'); return; }
+  const values = collectValues();
+  // 生成前检查
+  try {
+    const pf = await postJSON('/api/preflight', { business: state.biz, values });
+    let msg = '';
+    if (pf.empty_count) {
+      const e = pf.empty || {};
+      msg += `有 ${pf.empty_count} 个必填变量为空：${(e.visible || []).join('、')}${e.needs_detail_button ? ' 等' : ''}\n`;
+    }
+    if (pf.issues && pf.issues.length) {
+      msg += `校验问题：\n` + pf.issues.map(i => `· ${i.variable}=${i.value}：${i.message}`).join('\n') + '\n';
+    }
+    if (msg && !(await askConfirm('生成前检查', msg + '\n仍然生成？未填位置会留空。'))) return;
+  } catch (e) { /* 检查失败不阻断 */ }
+
+  const btn = $('btnGenerateSingle');
+  btn.disabled = true; btn.textContent = '正在生成…';
+  try {
+    const payload = {
+      business: state.biz, values,
+      name_template: $('nameTemplate').value.trim(),
+      output_mode: $('outputMode').value || '',
+      highlight: $('highlight').value || null,
+      shrink_font: $('shrinkFont').checked,
+      auto_open: state.settings.open_folder_after_generate !== false,
+    };
+    const r = await postJSON('/api/generate/single', payload);
+    showResult(r);
+    if (state.settings.clear_after_generate) {
+      state.vars.forEach(v => { if (v.editable) v.value = ''; });
+      renderVars();
+    }
+    updateAutoNumInfoRefresh();
+    if (state.settings.open_folder_after_generate === false) toast('已生成');
+  } catch (e) { toast('生成失败：' + e.message, 4000); }
+  finally { btn.disabled = false; btn.textContent = '生成文档'; }
+};
+
+async function updateAutoNumInfoRefresh() {
+  try {
+    const r = await api('/api/number/state?business=' + encodeURIComponent(state.biz));
+    state.autoNumbers = {};
+    (r.fields || []).forEach(f => { state.autoNumbers[f.field] = f.next; });
+    updateAutoNumInfo();
+  } catch (e) { /* ignore */ }
+}
+
+/* ============ 结果面板 ============ */
+$('btnCloseResult').onclick = () => $('resultPanel').hidden = true;
+function showResult(r) {
+  $('resultPanel').hidden = false;
+  const okCount = (r.items || []).filter(i => i.kind === 'ok').length;
+  const failCount = (r.items || []).filter(i => i.kind !== 'ok').length;
+  $('resultTitle').textContent = `生成结果：成功 ${okCount}，失败 ${failCount}`;
+  let html = '';
+  if (r.output_dir) html += `<div class="muted">输出目录：${esc(r.output_dir)}</div>`;
+  (r.items || []).forEach(i => {
+    html += `<div class="result-line ${i.kind === 'ok' ? 'ok' : 'err'}">
+      <span>${i.kind === 'ok' ? '✓' : '✗'} ${esc(i.name)}</span>
+      <span class="muted">${esc(i.error || i.path || '')}</span></div>`;
+  });
+  if (r.ledger_error) html += `<div class="result-line err"><span>移交清单</span><span>${esc(r.ledger_error)}</span></div>`;
+  if (r.open_note) html += `<div class="muted">${esc(r.open_note)}</div>`;
+  const actions = [];
+  if (r.output_dir) actions.push(`<button class="btn small primary" data-open="${esc(r.output_dir)}">打开输出目录</button>`);
+  const okPaths = (r.items || []).filter(i => i.kind === 'ok' && i.path).map(i => i.path);
+  if (okPaths.length) {
+    actions.push(`<button class="btn small" data-ofiles="1">打开生成的文件（${okPaths.length}）</button>`);
+    actions.push(`<button class="btn small" data-print="1">打印（${okPaths.length} 个）</button>`);
+  }
+  if (r.ledger) actions.push(`<button class="btn small" data-dl="${esc(r.ledger)}">下载台账</button>`);
+  html += `<div class="result-actions">${actions.join('')}</div>`;
+  $('resultBody').innerHTML = html;
+  $('resultBody').querySelectorAll('[data-open]').forEach(b => b.onclick = () => openFolder(b.dataset.open));
+  $('resultBody').querySelectorAll('[data-dl]').forEach(b => b.onclick = () => downloadPath(b.dataset.dl));
+  const ofiles = $('resultBody').querySelector('[data-ofiles]');
+  if (ofiles) ofiles.onclick = async () => {
+    try {
+      const rr = await postJSON('/api/open-files', { files: okPaths });
+      toast(rr.opened ? `已打开 ${rr.opened} 个文件` + (rr.failed ? `，${rr.failed} 个失败` : '') : (rr.error || '未能打开文件'));
+    } catch (e) { toast('打开失败：' + e.message, 4000); }
+  };
+  const pbtn = $('resultBody').querySelector('[data-print]');
+  if (pbtn) pbtn.onclick = async () => {
+    const copies = Math.max(1, parseInt(state.settings.print_copies || 1, 10) || 1);
+    const extra = state.settings.printer_name ? `（打印机：${state.settings.printer_name}）` : '（系统默认打印机）';
+    if (!(await askConfirm('打印文档', `将 ${okPaths.length} 个文件各打印 ${copies} 份${extra}，确定？`))) return;
+    pbtn.disabled = true;
+    try {
+      const rr = await postJSON('/api/print', {
+        files: okPaths, copies,
+        printer: state.settings.printer_name || '',
+      });
+      if (rr.error) toast(rr.error, 4000);
+      else toast(`已发送打印 ${rr.printed} 个` + (rr.failed ? `，${rr.failed} 个失败` : ''));
+    } catch (e) { toast('打印失败：' + e.message, 4000); }
+    finally { pbtn.disabled = false; }
+  };
+}
+async function openFolder(path) {
+  try { await postJSON('/api/open-folder', { path }); toast('已尝试打开文件夹'); }
+  catch (e) { toast('无法打开：' + e.message); }
+}
+function downloadPath(path) {
+  window.location = '/api/download?path=' + encodeURIComponent(path);
+}
+
+/* ============ 模式切换 ============ */
+document.querySelectorAll('.mode-tab').forEach(b => b.onclick = () => {
+  document.querySelectorAll('.mode-tab').forEach(x => x.classList.toggle('active', x === b));
+  const m = b.dataset.mode;
+  $('paneSingle').classList.toggle('active', m === 'single');
+  $('paneBatch').classList.toggle('active', m === 'batch');
+  if (m === 'batch') loadRoster();
+});
+
+/* ============ 批量名单 ============ */
+async function loadRoster() {
+  if (!state.biz) return;
+  try {
+    const r = await api('/api/roster/state?business=' + encodeURIComponent(state.biz));
+    state.roster = {
+      batches: r.batches || [], active: r.active_batch || null,
+      columns: r.columns || [], key_field: r.key_field || '姓名',
+      rows: r.rows || [], filter: $('batchFilter').value || 'all',
+      duplicates: r.duplicates || {}, trash_count: r.trash_count || 0,
+    };
+    if (r.load_error) toast('名单读取失败：' + r.load_error, 4000);
+    renderBatches();
+    renderRoster();
+  } catch (e) { /* 业务可能没有名单 */ }
+}
+
+function renderBatches() {
+  const sel = $('batchSelect');
+  const list = state.roster.batches || [];
+  sel.innerHTML = list.map(b => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('')
+    || '<option value="">（无批次）</option>';
+  if (state.roster.active) sel.value = state.roster.active.id;
+}
+$('batchSelect').onchange = async () => {
+  await postJSON('/api/roster/batch/activate', { business: state.biz, batch_id: $('batchSelect').value });
+  await loadRoster();
+};
+
+function filteredRows() {
+  const f = state.roster.filter;
+  return state.roster.rows.map((r, i) => ({ r, i })).filter(({ r }) => {
+    if (f === 'generated') return r.status === 'generated';
+    if (f === 'pending') return r.status !== 'generated';
+    return true;
+  });
+}
+
+function renderRoster() {
+  const head = $('rosterHead'), body = $('rosterBody');
+  const cols = state.roster.columns || [];
+  $('rosterCount').textContent = `（共 ${state.roster.rows.length} 行）`;
+  if (!cols.length) {
+    head.innerHTML = ''; body.innerHTML = '<tr><td class="empty">还没有名单，点「导入 Excel/CSV」或「添加空行」</td></tr>';
+    return;
+  }
+  const rows = filteredRows();
+  const allSelected = rows.length > 0 && rows.every(({ i }) => state.selected.has(i));
+  head.innerHTML = '<tr><th class="c-check"><input type="checkbox" id="checkAll" ' + (allSelected ? 'checked' : '') + '></th>' +
+    cols.map(c => `<th>${esc(c)}${c === state.roster.key_field ? ' <span class="muted">主键</span>' : ''}</th>`).join('') +
+    '<th class="c-status">状态</th><th>操作</th></tr>';
+  body.innerHTML = rows.map(({ r, i }) => {
+    const cells = cols.map(c =>
+      `<td><input data-r="${i}" data-c="${esc(c)}" value="${esc(r[c] || '')}"></td>`).join('');
+    const status = r.status === 'generated' ? '<span class="rstat generated">已生成</span>' : '<span class="rstat">待生成</span>';
+    return `<tr class="${r.status === 'generated' ? 'status-generated' : ''}">
+      <td class="c-check"><input type="checkbox" data-sel="${i}" ${state.selected.has(i) ? 'checked' : ''}></td>
+      ${cells}<td class="c-status">${status}</td>
+      <td><button class="btn small" data-dup="${i}" title="复制为新行">复制</button>
+      <button class="btn small danger-ghost" data-del="${i}" title="删除">×</button></td></tr>`;
+  }).join('') || '<tr><td class="empty" colspan="99">当前筛选下没有数据</td></tr>';
+
+  head.querySelector('#checkAll').onclick = (e) => {
+    const on = e.target.checked;
+    rows.forEach(({ i }) => on ? state.selected.add(i) : state.selected.delete(i));
+    renderRoster();
+  };
+  body.querySelectorAll('input[data-c]').forEach(inp => {
+    inp.oninput = () => {
+      state.roster.rows[+inp.dataset.r][inp.dataset.c] = inp.value;
+      debounceSaveRoster();
+    };
+  });
+  body.querySelectorAll('[data-sel]').forEach(cb => cb.onchange = () => {
+    const i = +cb.dataset.sel;
+    cb.checked ? state.selected.add(i) : state.selected.delete(i);
+  });
+  body.querySelectorAll('[data-dup]').forEach(b => b.onclick = async () => {
+    const r = await postJSON('/api/roster/duplicate-row', { business: state.biz, index: +b.dataset.dup });
+    state.roster.rows = r.rows || []; renderRoster(); toast('已复制一行');
+  });
+  body.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
+    if (!(await askConfirm('删除行', '删除这一行？（可在回收站恢复）'))) return;
+    const r = await postJSON('/api/roster/delete-rows', { business: state.biz, indices: [+b.dataset.del] });
+    state.roster.rows = r.rows || []; state.selected.clear(); renderRoster();
+  });
+}
+
+let rosterTimer = null;
+function debounceSaveRoster() {
+  clearTimeout(rosterTimer);
+  rosterTimer = setTimeout(saveRosterRows, 700);
+}
+async function saveRosterRows() {
+  if (!state.biz) return;
+  try {
+    await postJSON('/api/roster/save-rows', {
+      business: state.biz, columns: state.roster.columns, key_field: state.roster.key_field,
+      rows: state.roster.rows,
+    });
+  } catch (e) { toast('保存名单失败：' + e.message); }
+}
+
+$('batchFilter').onchange = () => { state.roster.filter = $('batchFilter').value; renderRoster(); };
+
+$('btnNewBatch').onclick = async () => {
+  const name = await askText('新批次名称', '新名单');
+  if (!name || !state.biz) return;
+  await postJSON('/api/roster/batch/create', { business: state.biz, name });
+  await loadRoster(); toast('已新建批次');
+};
+$('btnRenameBatch').onclick = async () => {
+  if (!state.roster.active) return;
+  const name = await askText('重命名批次', state.roster.active.name);
+  if (!name) return;
+  await postJSON('/api/roster/batch/rename', { business: state.biz, batch_id: state.roster.active.id, name });
+  await loadRoster();
+};
+$('btnDeleteBatch').onclick = async () => {
+  if (!state.roster.active) return;
+  if (!(await askConfirm('删除批次', '删除当前批次？'))) return;
+  await postJSON('/api/roster/batch/delete', { business: state.biz, batch_id: state.roster.active.id });
+  await loadRoster();
+};
+
+$('btnAddRow').onclick = async () => {
+  if (!state.biz) { toast('请先选择业务'); return; }
+  const r = await postJSON('/api/roster/add-row', { business: state.biz });
+  state.roster.rows = r.rows || []; renderRoster();
+};
+$('btnImportRoster').onclick = () => $('rosterInput').click();
+$('rosterInput').onchange = async () => {
+  const f = $('rosterInput').files[0]; $('rosterInput').value = '';
+  if (!f || !state.biz) return;
+  toast('正在导入…');
+  try {
+    const r = await postJSON('/api/roster/import', { business: state.biz, filename: f.name, content_b64: await fileToB64(f) });
+    state.roster.rows = r.rows || []; state.roster.columns = r.columns || [];
+    renderRoster(); $('batchFilter').value = state.roster.filter;
+    toast(r.summary || `导入完成：新增 ${r.added}，更新 ${r.updated}`, 4000);
+    if (r.warnings && r.warnings.length) console.warn(r.warnings);
+  } catch (e) { toast('导入失败：' + e.message); }
+};
+
+/* 粘贴导入名单（多人） */
+$('btnPasteRoster').onclick = () => {
+  if (!state.biz) { toast('请先选择业务'); return; }
+  $('rosterPasteText').value = '';
+  $('rosterPasteHint').textContent = '';
+  openModal('pasteRosterModal');
+  setTimeout(() => $('rosterPasteText').focus(), 60);
+};
+async function parseRosterPaste() {
+  const text = $('rosterPasteText').value.trim();
+  if (!text) { toast('请先粘贴内容'); return []; }
+  const r = await postJSON('/api/parse', { text, business: state.biz, multi: true });
+  const blocks = r.results || [];
+  const rows = blocks.map(b => {
+    const o = {};
+    (b.fields || []).forEach(f => { const k = f.field || f.label; if (k) o[k] = f.value; });
+    return o;
+  }).filter(o => Object.keys(o).length);
+  const key = (state.roster && state.roster.key_field) || '姓名';
+  const missing = rows.filter(o => !String(o[key] || '').trim()).length;
+  $('rosterPasteHint').textContent = rows.length
+    ? `识别到 ${rows.length} 人：` + rows.map(o => o[key] || o['客户名'] || Object.values(o)[0] || '（未识别）').join('、')
+      + (missing ? `；其中 ${missing} 人缺少「${key}」，无法作为主键加入` : '')
+    : '没有识别到可加入的数据，请检查格式';
+  return rows;
+}
+$('btnRosterPasteParse').onclick = async () => {
+  try { await parseRosterPaste(); } catch (e) { toast(e.message, 4000); }
+};
+$('btnRosterPasteImport').onclick = async () => {
+  const btn = $('btnRosterPasteImport');
+  btn.disabled = true; btn.textContent = '正在加入…';
+  try {
+    const rows = await parseRosterPaste();
+    if (!rows.length) return;
+    const r = await postJSON('/api/roster/add-rows', { business: state.biz, rows });
+    state.roster.rows = r.rows || []; state.roster.columns = r.columns || [];
+    renderRoster(); closeModal('pasteRosterModal');
+    if (!(r.added + r.updated) && r.no_key) {
+      toast(`有 ${r.no_key} 行缺少「${state.roster.key_field || '姓名'}」，未加入名单；请补全姓名或手动添加`, 5000);
+    } else {
+      toast(r.summary || `已加入：新增 ${r.added}，补全 ${r.updated}`, 4000);
+    }
+  } catch (e) { toast('加入失败：' + e.message, 4000); }
+  finally { btn.disabled = false; btn.textContent = '识别并加入名单'; }
+};
+
+$('btnBulkSet').onclick = () => {
+  const sel = $('bulkColumn');
+  sel.innerHTML = state.roster.columns.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+  $('bulkValue').value = '';
+  openModal('bulkModal');
+};
+$('btnDoBulk').onclick = async () => {
+  const body = {
+    business: state.biz, column: $('bulkColumn').value, value: $('bulkValue').value,
+    scope: $('bulkScope').value, indices: [...state.selected], skip_generated: $('bulkSkipGen').checked,
+  };
+  try {
+    const r = await postJSON('/api/roster/bulk-set', body);
+    state.roster.rows = r.rows || []; renderRoster(); closeModal('bulkModal');
+    toast(`已设置 ${r.affected} 行`);
+  } catch (e) { toast(e.message); }
+};
+
+$('btnExport').onclick = async () => {
+  try {
+    await saveRosterRows();
+    const r = await postJSON('/api/roster/export', { business: state.biz, format: 'xlsx' });
+    downloadPath(r.path); toast('正在下载名单');
+  } catch (e) { toast(e.message); }
+};
+
+$('btnTrash').onclick = async () => {
+  const r = await api('/api/roster/trash?business=' + encodeURIComponent(state.biz));
+  const list = $('trashList');
+  const items = r.trash || [];
+  list.innerHTML = items.length ? items.map(it => {
+    const nm = it.values['姓名'] || it.values['客户名'] || '（无姓名）';
+    return `<div class="hist-item"><div><div class="hi-main">${esc(nm)}</div>
+      <div class="hi-sub">${esc(it.deleted_at || '')}</div></div>
+      <button class="btn small primary" data-restore="${it.index}">恢复</button></div>`;
+  }).join('') : '<div class="empty">回收站是空的</div>';
+  list.querySelectorAll('[data-restore]').forEach(b => b.onclick = async () => {
+    const rr = await postJSON('/api/roster/restore-trash', { business: state.biz, index: +b.dataset.restore });
+    state.roster.rows = rr.rows || []; renderRoster(); closeModal('trashModal'); toast('已恢复');
+  });
+  openModal('trashModal');
+};
+
+$('btnGenSelected').onclick = () => generateBatch('selected');
+$('btnGenPending').onclick = () => generateBatch('pending');
+async function generateBatch(scope) {
+  if (!state.biz) return;
+  if (!state.roster.rows.length) { toast('名单为空'); return; }
+  await saveRosterRows();
+  if (scope === 'selected' && !state.selected.size) { toast('请先勾选要生成的行'); return; }
+  if (!(await askConfirm('批量生成', scope === 'selected' ? `生成选中的 ${state.selected.size} 行？` : '生成所有未生成的行？'))) return;
+  const btn = scope === 'selected' ? $('btnGenSelected') : $('btnGenPending');
+  const old = btn.textContent; btn.disabled = true; btn.textContent = '生成中…';
+  try {
+    const r = await postJSON('/api/generate/batch', {
+      business: state.biz, scope,
+      indices: [...state.selected],
+      name_template: $('batchNameTpl').value.trim(),
+      output_mode: $('outputMode').value || '',
+      highlight: $('highlight').value || null,
+      shrink_font: $('batchShrink').checked,
+      auto_open: state.settings.open_folder_after_generate !== false,
+    });
+    state.roster.rows = r.rows || state.roster.rows;
+    [state.autoNumbers] = [state.autoNumbers];
+    renderRoster(); showResult(r); updateAutoNumInfoRefresh();
+  } catch (e) { toast('生成失败：' + e.message, 4000); }
+  finally { btn.disabled = false; btn.textContent = old; }
+}
+
+/* ============ 设置 ============ */
+$('btnSettings').onclick = async () => {
+  const r = await api('/api/settings');
+  state.settings = r.settings || {};
+  const s = state.settings;
+  $('setTheme').value = s.theme || 'ink';
+  $('setRename').value = s.rename_strategy || 'append_seq';
+  $('setOpenFolder').checked = s.open_folder_after_generate !== false;
+  $('setClearAfter').checked = !!s.clear_after_generate;
+  $('setOpenFiles').checked = !!s.open_generated_files;
+  $('setOpenFilesMode').value = s.open_files_mode || 'all';
+  $('setAutoPrint').checked = !!s.auto_print_after_open;
+  $('setPrintCopies').value = s.print_copies || 1;
+  $('setPrinterName').value = s.printer_name || '';
+  $('setHighlight').checked = !!s.highlight_filled;
+  $('setValidation').checked = s.validation_enabled !== false;
+  $('setBuiltin').checked = s.validation_builtin_enabled !== false;
+  $('setShrink').checked = s.shrink_overflow_font !== false;
+  $('setDateFormat').value = s.date_format || 'YYYY年M月D日';
+  $('setNumberMode').value = s.number_manual_mode || 'once';
+  renderAutoNumEditor(s.auto_number_fields || {});
+  openModal('settingsModal');
+};
+document.querySelectorAll('.stab').forEach(b => b.onclick = () => {
+  document.querySelectorAll('.stab').forEach(x => x.classList.toggle('active', x === b));
+  document.querySelectorAll('.stab-pane').forEach(p => p.classList.toggle('active', p.id === 'stab-' + b.dataset.stab));
+});
+function renderAutoNumEditor(cfg) {
+  const box = $('autoNumRows');
+  box.innerHTML = '';
+  Object.entries(cfg).forEach(([field, seed]) => addAutoNumRow(field, seed));
+}
+function addAutoNumRow(field = '', seed = '') {
+  const row = document.createElement('div');
+  row.className = 'auto-num-row';
+  row.innerHTML = `<input placeholder="变量名（如 档案号）" value="${esc(field)}">
+    <input placeholder="起始号（如 XJH2026000001）" value="${esc(seed)}">
+    <button title="删除">×</button>`;
+  row.querySelector('button').onclick = () => row.remove();
+  $('autoNumRows').appendChild(row);
+}
+$('btnAddAutoNum').onclick = () => addAutoNumRow();
+
+$('btnSaveSettings').onclick = async () => {
+  const cfg = {};
+  $('autoNumRows').querySelectorAll('.auto-num-row').forEach(r => {
+    const [f, s] = r.querySelectorAll('input');
+    if (f.value.trim()) cfg[f.value.trim()] = s.value.trim();
+  });
+  const updates = {
+    theme: $('setTheme').value,
+    rename_strategy: $('setRename').value,
+    open_folder_after_generate: $('setOpenFolder').checked,
+    clear_after_generate: $('setClearAfter').checked,
+    open_generated_files: $('setOpenFiles').checked,
+    open_files_mode: $('setOpenFilesMode').value,
+    auto_print_after_open: $('setAutoPrint').checked,
+    print_copies: Math.max(1, parseInt($('setPrintCopies').value, 10) || 1),
+    printer_name: $('setPrinterName').value.trim(),
+    highlight_filled: $('setHighlight').checked,
+    validation_enabled: $('setValidation').checked,
+    validation_builtin_enabled: $('setBuiltin').checked,
+    shrink_overflow_font: $('setShrink').checked,
+    date_format: $('setDateFormat').value,
+    number_manual_mode: $('setNumberMode').value,
+    auto_number_fields: cfg,
+  };
+  try {
+    await postJSON('/api/settings', { settings: updates });
+    state.settings = { ...state.settings, ...updates };
+    applyTheme(updates.theme);
+    closeModal('settingsModal');
+    toast('设置已保存');
+    loadVariables(); updateAutoNumInfoRefresh();
+  } catch (e) { toast(e.message); }
+};
+
+/* 配置备份/恢复 */
+$('btnBackup').onclick = async () => {
+  try {
+    const r = await postJSON('/api/config/backup', { include_history: $('backupHistory').checked });
+    downloadPath(r.path); toast('正在下载配置包');
+  } catch (e) { toast(e.message); }
+};
+$('restoreInput').onchange = async () => {
+  const f = $('restoreInput').files[0]; $('restoreInput').value = '';
+  if (!f) return;
+  if (!(await askConfirm('导入配置', '导入配置包会覆盖当前设置与规则，确定？'))) return;
+  try {
+    await postJSON('/api/config/restore', { filename: f.name, content_b64: await fileToB64(f) });
+    toast('配置已恢复，正在刷新');
+    setTimeout(() => location.reload(), 800);
+  } catch (e) { toast(e.message); }
+};
+$('btnClearHistory').onclick = async () => {
+  if (!(await askConfirm('清空历史', '清空当前业务的全部历史数据？'))) return;
+  await postJSON('/api/history/clear', { business: state.biz });
+  toast('已清空历史');
+};
+
+/* ============ 老模板转换 ============ */
+$('btnLegacy').onclick = async () => {
+  try {
+    const h = await api('/api/health');
+    const b = h.backends || {};
+    $('backendInfo').textContent = (b.word || b.excel)
+      ? `本机转换组件：文字 ${b.word || '无'} / 表格 ${b.excel || '无'}`
+      : '本机未检测到 WPS/Office，老格式转换不可用（可先另存为 .docx/.xlsx）';
+  } catch (e) { /* ignore */ }
+  openModal('legacyModal');
+};
+$('legacyDrop').onclick = () => $('legacyInput').click();
+$('legacyDrop').addEventListener('dragover', e => { e.preventDefault(); $('legacyDrop').classList.add('drag'); });
+$('legacyDrop').addEventListener('dragleave', () => $('legacyDrop').classList.remove('drag'));
+$('legacyDrop').addEventListener('drop', e => { e.preventDefault(); $('legacyDrop').classList.remove('drag'); doLegacy(e.dataTransfer.files); });
+$('legacyInput').onchange = () => { const f = Array.from($('legacyInput').files); $('legacyInput').value = ''; doLegacy(f); };
+async function doLegacy(files) {
+  if (!files.length) return;
+  const payload = { business: state.biz || '转换结果', files: [] };
   for (const f of files) payload.files.push({ filename: f.name, content_b64: await fileToB64(f) });
   $('legacyResult').textContent = '转换中…';
   try {
     const r = await postJSON('/api/legacy/convert', payload);
-    $('legacyResult').innerHTML = r.outcomes.map(o =>
-      `<div class="${o.ok ? 'ok' : 'err'}">${o.ok ? '✓' : '✗'} ${esc(o.source)}${o.ok ? ' → 已转换' : ' — ' + esc(o.message)}</div>`
-    ).join('');
+    $('legacyResult').innerHTML = (r.outcomes || []).map(o =>
+      `<div class="${o.ok ? 'ok' : 'err'}">${o.ok ? '✓' : '✗'} ${esc(o.source)}${o.ok ? ' → ' + esc(o.target) : ' — ' + esc(o.message)}</div>`
+    ).join('') || '<div class="muted">没有结果</div>';
+    if ((r.outcomes || []).some(o => o.ok)) { await loadBusinesses(); toast('转换完成，结果在「_已转换」业务下'); }
   } catch (e) { $('legacyResult').textContent = e.message; }
-});
+}
 
-/* ---------- 初始化 ---------- */
-setupDrop('tplDrop', 'tplInput', handleTemplates);
-setupDrop('dataDrop', 'dataInput', handleDataFile);
+/* ============ 主题切换按钮 ============ */
+const THEMES = ['ink', 'light', 'dark', 'sepia'];
+$('btnTheme').onclick = async () => {
+  const cur = document.documentElement.getAttribute('data-theme') || 'ink';
+  const next = THEMES[(THEMES.indexOf(cur) + 1) % THEMES.length];
+  applyTheme(next);
+  try { await postJSON('/api/settings', { settings: { theme: next } }); state.settings.theme = next; } catch (e) { }
+  toast('主题：' + ({ ink: '墨青', light: '明亮', dark: '深空', sepia: '护眼' }[next]));
+};
+
+/* ============ 启动 ============ */
 init();
