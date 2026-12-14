@@ -503,6 +503,8 @@ docfill/
 │   ├── test_p2.py              # P2 回归测试
 │   ├── test_theme.py           # 4 套主题系统测试
 │   ├── test_preflight*.py      # 生成前就地确认测试
+│   ├── test_webapp_api.py      # 网页版 HTTP 接口 / 生成物 / 名单 / 安全
+│   ├── test_webapp_ui.py       # 网页版浏览器冒烟（Playwright，可跳过）
 │   └── comprehensive_templates/# 测试模板
 ├── docs/
 │   ├── 使用说明.md
@@ -540,7 +542,17 @@ python -m pytest tests\test_smoke.py tests\test_p0.py tests\test_p1.py tests\tes
 python -m pytest tests -q
 ```
 
-当前结果：`161 passed`，覆盖日期格式、起止时间别名、项目编号防误判、多人空行分隔、客户名兜底、模板备份/撤销、可选变量、变量排序、本机缓存、CSV 编码、目录防护、页眉表格、4 套主题与生成前就地确认，以及本版新增的文件名定制、输出形态、防覆盖、修订清理、老模板转换与默认着色。
+当前结果：`205 passed`（桌面核心 149 + 网页版接口 53 + 浏览器冒烟 3），覆盖日期格式、起止时间别名、项目编号防误判、多人空行分隔、客户名兜底、模板备份/撤销、可选变量、变量排序、本机缓存、CSV 编码、目录防护、页眉表格、4 套主题与生成前就地确认，以及本版新增的文件名定制、输出形态、防覆盖、修订清理、老模板转换与默认着色。
+
+网页版测试会在临时目录里拉起真实 HTTP 服务（靠 `DOCFILL_APP_DIR` 隔离），不会碰你本机的模板、名单和配置：
+
+```bash
+# 只跑网页版（接口 + 浏览器；没装 playwright 会自动跳过）
+python3 -m pytest tests/test_webapp_api.py tests/test_webapp_ui.py -q -p no:pylama
+
+# 手动起一个隔离实例调试
+DOCFILL_APP_DIR=/tmp/docfill-test DOCELL_PORT=8877 python3 webapp/server.py
+```
 
 CI 在 Windows + Python 3.11 上执行字节编译、pytest 回归和全量测试，见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)。
 
