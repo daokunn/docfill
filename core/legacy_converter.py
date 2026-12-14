@@ -8,7 +8,7 @@
 """
 
 import os
-import winreg
+import sys
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional
 
@@ -40,12 +40,19 @@ class ConvertOutcome:
 
 
 def _progid_registered(progid: str) -> bool:
-    """查注册表判断 COM 组件是否注册；不启动 Office 进程。"""
+    """查注册表判断 COM 组件是否注册；不启动 Office 进程。
+
+    winreg 只在 Windows 上存在。非 Windows 平台（如网页版跑在信创 Linux /
+    macOS）直接返回 False，表示没有可用的 COM 转换组件，而不是让 import 失败。
+    """
+    if not sys.platform.startswith("win"):
+        return False
     try:
+        import winreg
         key = winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, progid + "\\CLSID")
         winreg.CloseKey(key)
         return True
-    except OSError:
+    except (OSError, ImportError):
         return False
 
 

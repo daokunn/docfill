@@ -55,10 +55,12 @@ class OutputManager:
         try:
             if not os.path.exists(root):
                 os.makedirs(root, exist_ok=True)
-            test_file = os.path.join(root, ".write_test")
-            with open(test_file, "w") as f:
-                f.write("test")
-            os.remove(test_file)
+            # 用唯一临时文件做写权限探测：网页版可能并发生成，
+            # 固定文件名 .write_test 会互相删除导致误报“目录创建失败”。
+            import tempfile
+            fd, probe = tempfile.mkstemp(prefix=".write_test_", dir=root)
+            os.close(fd)
+            os.remove(probe)
         except PermissionError:
             raise OutputError(f"输出目录无写入权限：{root}")
         except OSError as e:
