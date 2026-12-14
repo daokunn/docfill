@@ -56,16 +56,23 @@ class DocFillServer(ThreadingHTTPServer):
     block_on_close = False
 
 
-def probe_running(port: int, timeout: float = 1.5) -> bool:
-    """该端口上是否已有一个健康的 DocFill 服务在运行。"""
+def probe_info(port: int, timeout: float = 1.5):
+    """探测端口上的 DocFill 服务：返回 /api/health 数据，不是 DocFill 则返回 None。"""
     import urllib.request
     try:
         with urllib.request.urlopen(
                 f"http://127.0.0.1:{port}/api/health", timeout=timeout) as r:
             data = json.loads(r.read().decode("utf-8", "replace"))
-            return bool(data.get("ok")) and "version" in data
+            if bool(data.get("ok")) and "version" in data:
+                return data
     except Exception:
-        return False
+        pass
+    return None
+
+
+def probe_running(port: int, timeout: float = 1.5) -> bool:
+    """该端口上是否已有一个健康的 DocFill 服务在运行。"""
+    return probe_info(port, timeout) is not None
 
 APP_TITLE = "DocFill 本地服务"
 from app_paths import APP_VERSION as VERSION  # 与桌面端共用一个版本号
@@ -417,6 +424,8 @@ class ListenerManager:
                 port = int(cfg.get("port") or self._bound[1])
             except (TypeError, ValueError):
                 port = self._bound[1]
+            # 启动期覆盖（旧版占着配置端口时本实例换到了别的端口）同样适用
+            port = share.port_for_config(port)
         return host, port
 
     @property

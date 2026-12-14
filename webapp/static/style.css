@@ -4,24 +4,28 @@
   --line:#2a4a56; --text:#e6f0f2; --muted:#8aa9b3; --accent:#31b6a6;
   --accent2:#2a8fd0; --danger:#e15b5b; --warn:#e0a33a; --ok:#3fae6a;
   --input:#0d2028; --shadow:0 6px 24px rgba(0,0,0,.28);
+  --tip-bg:#07141a; --tip-fg:#eef7f9; --tip-border:#3d6b78;
 }
 html[data-theme="light"]{
   --bg:#f2f5f7; --bg2:#e8eef1; --card:#ffffff; --card2:#f4f8fa;
   --line:#d6e0e5; --text:#1e3238; --muted:#6c8792; --accent:#128a7c;
   --accent2:#1f74b0; --danger:#c94040; --warn:#b9791a; --ok:#2f9a58;
   --input:#ffffff; --shadow:0 6px 22px rgba(30,60,70,.10);
+  --tip-bg:#1c3038; --tip-fg:#f4f9fa; --tip-border:#1c3038;
 }
 html[data-theme="dark"]{
   --bg:#0a0d12; --bg2:#11161d; --card:#161d26; --card2:#1b2430;
   --line:#26303c; --text:#dde6ee; --muted:#78899a; --accent:#4aa8ff;
   --accent2:#5b8def; --danger:#e06262; --warn:#d9a441; --ok:#46b877;
   --input:#0d131a; --shadow:0 6px 24px rgba(0,0,0,.5);
+  --tip-bg:#243446; --tip-fg:#eef5fc; --tip-border:#3c5672;
 }
 html[data-theme="sepia"]{
   --bg:#f3ece0; --bg2:#ece2d1; --card:#fbf6ec; --card2:#f4ecdd;
   --line:#dfd2ba; --text:#4a3f2f; --muted:#8a7a62; --accent:#8a6d3b;
   --accent2:#a0743a; --danger:#b5523f; --warn:#b07d2a; --ok:#5f8a4a;
   --input:#fffaf1; --shadow:0 6px 20px rgba(120,100,60,.14);
+  --tip-bg:#403525; --tip-fg:#fbf4e6; --tip-border:#403525;
 }
 *{box-sizing:border-box}
 [hidden]{display:none !important}
@@ -119,6 +123,7 @@ textarea{resize:vertical}
 .btn.danger-ghost:hover{background:var(--danger);color:#fff}
 .btn:disabled{opacity:.45;cursor:not-allowed}
 .btn.icon{padding:6px 10px}
+.btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 
 /* 模板：范围切换 / 搜索 / 最近使用 / 列表 */
 .tpl-tools{display:flex;align-items:center;gap:8px;margin-bottom:8px}
@@ -163,22 +168,57 @@ textarea{resize:vertical}
 .pill.unused{opacity:.6}
 .pill.conflict{border-color:var(--warn)}
 
+/* 悬停解释浮层（按钮/标签用 data-tip，设置项旁用 ? 图标） */
+.tip-box{position:fixed;z-index:400;max-width:300px;padding:8px 11px;border-radius:8px;
+  background:var(--tip-bg);color:var(--tip-fg);border:1px solid var(--tip-border);
+  font-size:12px;line-height:1.7;white-space:pre-line;word-break:break-word;
+  box-shadow:0 8px 24px rgba(0,0,0,.30);pointer-events:none}
+.tip-i{display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;margin-left:4px;
+  border-radius:50%;border:1px solid var(--muted);color:var(--muted);font-size:10px;font-style:normal;
+  font-weight:600;line-height:1;cursor:help;vertical-align:1px;user-select:none;flex:0 0 auto}
+.tip-i:hover{border-color:var(--accent);color:var(--accent)}
+
+/* 后台仍是旧版本时的醒目提示 */
+.stale-banner{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:9px 18px;
+  background:rgba(224,163,58,.16);border-bottom:1px solid var(--warn);font-size:13px;line-height:1.6}
+.stale-banner .stale-text{flex:1;min-width:240px}
+.stale-banner b{color:var(--warn)}
+
+/* 变量表：留空提示 */
+.var-hint{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);margin:-3px 0 9px}
+.var-hint b{color:var(--text);font-weight:600}
+.var-hint .tip-i{margin-left:0}
+.var-opt{display:inline-block;margin-left:5px;font-size:11px;font-weight:400;color:var(--muted);
+  border:1px solid var(--line);border-radius:8px;padding:0 5px;line-height:1.6;vertical-align:1px;cursor:help}
+#autoNumInfo{max-width:58%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--accent2);cursor:help}
+
 /* 变量表 */
 .table-wrap{overflow:auto;border:1px solid var(--line);border-radius:8px}
 .var-wrap{max-height:calc(100vh - 470px);min-height:180px}
 table{border-collapse:collapse;width:100%;font-size:13px}
 th,td{padding:7px 10px;text-align:left;border-bottom:1px solid var(--line);vertical-align:middle}
 thead th{position:sticky;top:0;background:var(--card2);z-index:1;font-weight:600;font-size:12px;color:var(--muted)}
-.var-table .c-group{width:90px}.var-table .c-name{width:180px}.var-table .c-tag{width:70px}
-.var-table td input{border:0;border-bottom:1px dashed var(--line);background:transparent;padding:4px 6px;border-radius:6px 6px 0 0;transition:.12s}
-.var-table td input:hover{background:rgba(127,180,180,.07)}
-.var-table td input:focus{background:var(--input);border-bottom-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);border-radius:6px}
-.var-table td input::placeholder{color:var(--muted);opacity:.7}
-.var-table tr.req .c-name::after{content:"*";color:var(--danger);margin-left:3px}
-.var-table td.c-name{font-weight:600}
-.tag{font-size:11px;padding:2px 7px;border-radius:10px;background:var(--bg2);color:var(--muted);border:1px solid var(--line)}
-.tag.auto{color:var(--accent2);border-color:var(--accent2)}
-.tag.formula{color:var(--warn);border-color:var(--warn)}
+.var-table{table-layout:fixed}
+.var-table .c-group{width:86px}.var-table .c-name{width:186px}.var-table .c-tag{width:96px;white-space:nowrap}
+.var-table .c-val{min-width:160px}
+.var-table tbody tr{transition:background .12s}
+.var-table tbody tr:focus-within{background:color-mix(in srgb,var(--accent) 12%,transparent)}
+.var-table tbody tr:focus-within td.c-name{color:var(--accent)}
+.var-table td input{border:1px solid transparent;border-bottom:1px dashed var(--line);background:transparent;
+  padding:6px 8px;border-radius:8px;font-size:13px;transition:border-color .12s,background .12s,box-shadow .12s,padding .12s,font-size .12s}
+.var-table td input:hover{border-color:var(--line);border-bottom-style:dashed;background:var(--bg2)}
+.var-table td input:focus{background:var(--input);border:2px solid var(--accent);border-radius:9px;
+  padding:10px 12px;font-size:15px;font-weight:600;color:var(--text);
+  box-shadow:0 0 0 4px rgba(49,182,166,.22),0 4px 14px rgba(0,0,0,.18);
+  box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 26%,transparent),0 4px 14px rgba(0,0,0,.18);
+  position:relative;z-index:2}
+.var-table td input::placeholder{color:var(--muted);opacity:.75}
+.var-table td input:focus::placeholder{color:var(--muted);opacity:.6;font-weight:400}
+.var-table td input[readonly]{cursor:default}
+.var-table td.c-name{font-weight:600;word-break:break-word}
+.tag{display:inline-block;white-space:nowrap;font-size:11px;line-height:1.5;padding:2px 8px;border-radius:10px;background:var(--bg2);color:var(--muted);border:1px solid var(--line)}
+.tag.auto{color:var(--accent2);border-color:var(--accent2);background:rgba(42,143,208,.12)}
+.tag.formula{color:var(--warn);border-color:var(--warn);background:rgba(224,163,58,.10)}
 .tag.aux{color:var(--muted)}
 .row-group td.c-group{font-size:11px;color:var(--muted)}
 

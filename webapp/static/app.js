@@ -1,6 +1,10 @@
 /* DocFill 本地网页版 · 前端逻辑（工作区版） */
 'use strict';
 
+/* 页面版本：必须与 app_paths.APP_VERSION 一致。
+   若后台仍在跑旧代码（浏览器已更新、服务进程没重启），版本不一致时页面顶部会醒目提示。 */
+const UI_VERSION = '1.2.2';
+
 const $ = (id) => document.getElementById(id);
 const state = {
   biz: '',
@@ -30,8 +34,7 @@ function toast(msg, ms = 2600) {
 function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 }
-async function api(path, opts = {}) {
-  try {
+async function api(path, opts = {}) {  try {
     const o = Object.assign({}, opts, { headers: authHeaders(opts.headers) });
     const res = await fetch(path, o);
     const ct = res.headers.get('content-type') || '';
@@ -77,6 +80,67 @@ document.querySelectorAll('.modal').forEach(m => m.addEventListener('click', e =
   // 口令框必须输完，点遮罩不关
   if (e.target === m && m.id !== 'authModal') m.hidden = true;
 }));
+
+/* ============ 悬停 / 键盘聚焦解释（data-tip） ============ */
+const tipBox = $('tipBox');
+let tipTarget = null;
+let tipTimer = null;
+function tipShow(el) {
+  const text = el.getAttribute('data-tip');
+  if (!text) return;
+  tipTarget = el;
+  tipBox.textContent = text;
+  tipBox.hidden = false;
+  const r = el.getBoundingClientRect();
+  const bw = tipBox.offsetWidth, bh = tipBox.offsetHeight;
+  const vw = window.innerWidth, vh = window.innerHeight;
+  let left = r.left + r.width / 2 - bw / 2;
+  left = Math.max(8, Math.min(left, vw - bw - 8));
+  let top = r.top - bh - 8;
+  if (top < 8) top = r.bottom + 8;
+  if (top + bh > vh - 8) top = Math.max(8, vh - bh - 8);
+  tipBox.style.left = left + 'px';
+  tipBox.style.top = top + 'px';
+}
+function tipHide() {
+  clearTimeout(tipTimer);
+  tipTimer = null;
+  tipTarget = null;
+  tipBox.hidden = true;
+}
+function tipSchedule(el, delay) {
+  if (!el || !el.getAttribute || !el.getAttribute('data-tip')) return;
+  clearTimeout(tipTimer);
+  tipTimer = setTimeout(() => { tipTimer = null; tipShow(el); }, delay || 0);
+}
+document.addEventListener('mouseover', (e) => {
+  const el = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
+  if (!el || el === tipTarget) return;
+  tipSchedule(el, 160);
+});
+document.addEventListener('mouseout', (e) => {
+  const el = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
+  if (!el) return;
+  const to = e.relatedTarget;
+  if (to && el.contains && el.contains(to)) return;
+  tipHide();
+});
+document.addEventListener('focusin', (e) => {
+  const el = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
+  // 输入框聚焦时不弹（避免挡住正在填的内容），提示在鼠标悬停时照常显示
+  if (!el || e.target !== el) return;
+  if (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName || '')) return;
+  tipSchedule(el, 0);
+});
+document.addEventListener('focusout', () => tipHide());
+document.addEventListener('mousedown', () => tipHide());
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') tipHide(); }, true);
+window.addEventListener('scroll', () => tipHide(), true);
+/* 设置项文字里的 ? 图标在 checkbox 的 label 里：点它只看解释，不要误勾选 */
+document.addEventListener('click', (e) => {
+  const i = e.target && e.target.closest ? e.target.closest('.tip-i') : null;
+  if (i) { e.preventDefault(); e.stopPropagation(); }
+}, true);
 
 function askText(title, defVal = '') {
   return new Promise(resolve => {
@@ -267,12 +331,28 @@ async function init() {
   await boot();
 }
 
+function showStaleBanner(backendVersion) {
+  $('staleText').innerHTML = `<b>后台服务仍是旧版本 v${esc(backendVersion)}</b>，而本页面已更新到 v${UI_VERSION}，`
+    + `所以新功能（模板搜索、全部业务、回车跳转、悬停解释等）暂时用不了。`
+    + `请到运行 <code>python start.py</code> 的窗口按 <b>Ctrl+C</b> 停止旧服务，再重新运行一次，然后点右边按钮刷新本页。`;
+  $('staleBanner').hidden = false;
+}
+$('btnStaleReload').onclick = () => location.reload();
+
 async function boot() {
   try {
     const h = await api('/api/health');
     const el = $('statusDot');
-    el.textContent = '● 已连接 v' + h.version;
-    el.className = 'status on';
+    const stale = !!(h.version && h.version !== UI_VERSION);
+    if (stale) {
+      showStaleBanner(h.version);
+      el.textContent = '● 后台版本过旧 v' + h.version;
+      el.className = 'status off';
+    } else {
+      $('staleBanner').hidden = true;
+      el.textContent = '● 已连接 v' + h.version;
+      el.className = 'status on';
+    }
     $('pathInfo').textContent = '模板：' + h.templates_root + ' · 输出：' + h.output_root;
     const s = await api('/api/settings');
     state.settings = s.settings || {};
@@ -445,7 +525,7 @@ function makeTplItem(t, terms, opts = {}) {
       <div class="tpl-title"><span class="fname">${titleHtml}</span></div>
       <div class="fvars">${varsHtml}</div>
     </div>
-    <button class="del" type="button" title="删除模板">×</button>`;
+    <button class="del" type="button" data-tip="删除这个模板（只删模板文件，已生成的文档不受影响）">×</button>`;
   return div;
 }
 
@@ -686,15 +766,23 @@ function renderVars() {
   rows.forEach(v => {
     const showGroup = v.group !== lastGroup;
     lastGroup = v.group;
-    const tag = v.kind === 'aux' ? '<span class="tag aux">辅助</span>'
-      : v.rule_mode === 'formula' ? '<span class="tag formula">公式</span>'
-        : (state.autoNumbers[v.name] !== undefined ? '<span class="tag auto">自动编号</span>' : '');
+    let tag = '';
+    if (v.kind === 'aux') {
+      tag = '<span class="tag aux" data-tip="辅助变量：模板正文里没有它，只在公式计算或文件名拼接时使用">辅助</span>';
+    } else if (v.rule_mode === 'formula') {
+      tag = '<span class="tag formula" data-tip="公式：按规则自动计算得出，不需要手填，也不能直接改；可点右上角【试算】查看结果">公式</span>';
+    } else if (state.autoNumbers[v.name] !== undefined) {
+      tag = '<span class="tag auto" data-tip="自动编号：生成文档时自动发号，这一格留空就行；也可以直接填你想要的编号覆盖（起始号在 设置 → 日期与编号 里配置）">自动编号</span>';
+    }
     const val = v.editable
-      ? `<input data-name="${esc(v.name)}" value="${esc(v.value)}" placeholder="点击填写">`
-      : `<input data-name="${esc(v.name)}" value="${esc(v.value)}" readonly title="自动计算，只读" style="opacity:.7">`;
-    html += `<tr class="${v.required ? 'req' : ''}">
+      ? `<input data-name="${esc(v.name)}" value="${esc(v.value)}" placeholder="点击填写" autocomplete="off" enterkeyhint="next">`
+      : `<input data-name="${esc(v.name)}" value="${esc(v.value)}" class="ro-input" readonly data-tip="${v.rule_mode === 'formula' ? '公式自动计算的结果，只读；点【试算】可重新计算' : '自动计算，只读'}">`;
+    const opt = v.optional
+      ? '<span class="var-opt" data-tip="模板里用 {{变量?}} 标记的可选变量；其实所有变量都可以留空，留空生成时对应位置就是空白">可选</span>'
+      : '';
+    html += `<tr>
       <td class="c-group">${showGroup ? esc(v.group) : ''}</td>
-      <td class="c-name">${esc(v.name)}${v.optional ? '<span class="muted">（可选）</span>' : ''}</td>
+      <td class="c-name">${esc(v.name)}${opt}</td>
       <td class="c-val">${val}</td>
       <td class="c-tag">${tag}</td>
     </tr>`;
@@ -706,7 +794,36 @@ function renderVars() {
       if (v) v.value = inp.value;
       debouncePreview();
     };
+    inp.onkeydown = (e) => {
+      // 中文输入法选字时的回车只是确认候选词，不能当成“跳到下一项”
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Enter' && !inp.readOnly) {
+        e.preventDefault();
+        moveVarFocus(inp, e.shiftKey ? -1 : 1);
+      } else if (e.key === 'Escape') {
+        inp.blur();
+      }
+    };
   });
+}
+
+/* 变量表回车跳转：焦点移到下一个（Shift+回车上一个）可编辑变量；最后一个则跳到「生成文档」 */
+function moveVarFocus(from, delta) {
+  const inputs = Array.from($('varBody').querySelectorAll('input:not([readonly])'));
+  if (!inputs.length) return;
+  const idx = inputs.indexOf(from);
+  if (idx < 0) return;
+  const next = idx + delta;
+  if (next >= 0 && next < inputs.length) {
+    const t = inputs[next];
+    t.focus();
+    try { if (t.value) t.select(); } catch (e) { /* ignore */ }
+    return;
+  }
+  if (delta > 0 && idx === inputs.length - 1) {
+    $('btnGenerateSingle').focus();
+    toast('已是最后一个变量，再按一次回车即可生成文档', 2200);
+  }
 }
 $('varSearch').oninput = renderVars;
 
@@ -854,9 +971,15 @@ $('btnHistory').onclick = async () => {
 /* ============ 自动编号提示 ============ */
 function updateAutoNumInfo() {
   const fields = Object.keys(state.autoNumbers || {});
-  $('autoNumInfo').textContent = fields.length
-    ? '自动编号：' + fields.map(f => `${f}→${state.autoNumbers[f] || '起始'}`).join('，')
-    : '';
+  const el = $('autoNumInfo');
+  if (fields.length) {
+    el.textContent = '自动编号：' + fields.map(f => `${f}→${state.autoNumbers[f] || '起始'}`).join('，');
+    el.setAttribute('data-tip', '自动编号下一个号：\n' + fields.map(f => `${f} → ${state.autoNumbers[f] || '（起始号）'}`).join('\n')
+      + '\n生成一份文档自动加一；可在 设置 → 日期与编号 里调整起始号');
+  } else {
+    el.textContent = '';
+    el.removeAttribute('data-tip');
+  }
 }
 
 /* ============ 单人生成 ============ */
@@ -870,12 +993,15 @@ $('btnGenerateSingle').onclick = async () => {
     let msg = '';
     if (pf.empty_count) {
       const e = pf.empty || {};
-      msg += `有 ${pf.empty_count} 个必填变量为空：${(e.visible || []).join('、')}${e.needs_detail_button ? ' 等' : ''}\n`;
+      msg += `以下 ${pf.empty_count} 个变量还没填：${(e.visible || []).join('、')}${e.needs_detail_button ? ' 等' : ''}\n`;
     }
     if (pf.issues && pf.issues.length) {
-      msg += `校验问题：\n` + pf.issues.map(i => `· ${i.variable}=${i.value}：${i.message}`).join('\n') + '\n';
+      msg += `校验提醒：\n` + pf.issues.map(i => `· ${i.variable}=${i.value}：${i.message}`).join('\n') + '\n';
     }
-    if (msg && !(await askConfirm('生成前检查', msg + '\n仍然生成？未填位置会留空。'))) return;
+    if (msg) {
+      msg += '\n留空也能生成：没填的变量在生成的文档里会直接变成空白。\n确定现在生成吗？';
+      if (!(await askConfirm('生成前检查', msg))) return;
+    }
   } catch (e) { /* 检查失败不阻断 */ }
 
   const btn = $('btnGenerateSingle');
@@ -926,23 +1052,23 @@ function showResult(r) {
     html += `<div class="result-line ${i.kind === 'ok' ? 'ok' : 'err'}">
       <span>${i.kind === 'ok' ? '✓' : '✗'} ${esc(i.name)}</span>
       <span class="muted">${esc(i.error || i.path || '')}</span>
-      ${canDl ? `<button class="btn small ghost" data-rowdl="${idx}">下载</button>` : ''}</div>`;
+      ${canDl ? `<button class="btn small ghost" data-rowdl="${idx}" data-tip="只下载这一个文件">下载</button>` : ''}</div>`;
   });
   if (r.ledger_error) html += `<div class="result-line err"><span>移交清单</span><span>${esc(r.ledger_error)}</span></div>`;
   if (r.open_note) html += `<div class="muted">${esc(r.open_note)}</div>`;
   const actions = [];
   const okPaths = (r.items || []).filter(i => i.kind === 'ok' && i.path).map(i => i.path);
   if (okPaths.length) {
-    actions.push(`<button class="btn small primary" data-dlzip="1">下载全部（${okPaths.length} 个）</button>`);
+    actions.push(`<button class="btn small primary" data-dlzip="1" data-tip="把本次生成的全部文件打成一个压缩包下载">下载全部（${okPaths.length} 个）</button>`);
   }
   if (!remote && r.output_dir) {
-    actions.push(`<button class="btn small" data-open="${esc(r.output_dir)}">打开输出目录</button>`);
+    actions.push(`<button class="btn small" data-open="${esc(r.output_dir)}" data-tip="在本机打开输出文件夹，直接看到生成的文件">打开输出目录</button>`);
   }
   if (!remote && okPaths.length) {
-    actions.push(`<button class="btn small" data-ofiles="1">打开生成的文件（${okPaths.length}）</button>`);
-    actions.push(`<button class="btn small" data-print="1">打印（${okPaths.length} 个）</button>`);
+    actions.push(`<button class="btn small" data-ofiles="1" data-tip="在本机用默认程序（Word/WPS）打开这些生成的文件">打开生成的文件（${okPaths.length}）</button>`);
+    actions.push(`<button class="btn small" data-print="1" data-tip="把这些文件发送到本机打印机（份数在 设置 里改）">打印（${okPaths.length} 个）</button>`);
   }
-  if (r.ledger) actions.push(`<button class="btn small" data-dl="${esc(r.ledger)}">下载台账</button>`);
+  if (r.ledger) actions.push(`<button class="btn small" data-dl="${esc(r.ledger)}" data-tip="下载本次生成的移交台账（Excel）">下载台账</button>`);
   if (remote) {
     actions.push(`<div class="muted" style="font-size:12px;width:100%">打开与打印只在主机上执行，这里用【下载】拿到文件即可。</div>`);
   }
@@ -1066,8 +1192,8 @@ function renderRoster() {
     return `<tr class="${r.status === 'generated' ? 'status-generated' : ''}">
       <td class="c-check"><input type="checkbox" data-sel="${i}" ${state.selected.has(i) ? 'checked' : ''}></td>
       ${cells}<td class="c-status">${status}</td>
-      <td><button class="btn small" data-dup="${i}" title="复制为新行">复制</button>
-      <button class="btn small danger-ghost" data-del="${i}" title="删除">×</button></td></tr>`;
+      <td><button class="btn small" data-dup="${i}" data-tip="以这一行的资料为模板，复制出新的一行">复制</button>
+      <button class="btn small danger-ghost" data-del="${i}" data-tip="删除这一行（会放进回收站，可以恢复）">×</button></td></tr>`;
   }).join('') || '<tr><td class="empty" colspan="99">当前筛选下没有数据</td></tr>';
 
   head.querySelector('#checkAll').onclick = (e) => {

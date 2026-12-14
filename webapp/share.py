@@ -58,6 +58,40 @@ _runtime_lock = threading.RLock()
 _runtime_cond = threading.Condition(_runtime_lock)
 _runtime: Dict = {"managed": False, "host": "", "port": 0, "error": ""}
 
+# 启动期端口覆盖：(配置里的端口, 实际改用端口)。
+# 场景：默认端口被上一版旧服务占着，start.py 自动换一个端口启动新版，
+# 此时配置里还写着旧端口；在用户主动改端口前，按实际端口对外展示与热切换。
+_port_override: Optional[tuple] = None
+
+
+def set_port_override(config_port: int, actual_port: int) -> None:
+    """登记“配置端口 → 实际端口”的启动期覆盖（仅供 start.py 在旧版占端口时使用）。"""
+    global _port_override
+    with _lock:
+        try:
+            _port_override = (int(config_port), int(actual_port))
+        except (TypeError, ValueError):
+            _port_override = None
+
+
+def clear_port_override() -> None:
+    global _port_override
+    with _lock:
+        _port_override = None
+
+
+def port_for_config(cfg_port) -> int:
+    """配置端口换算成实际应监听端口（考虑启动期覆盖）。"""
+    with _lock:
+        override = _port_override
+    try:
+        p = int(cfg_port)
+    except (TypeError, ValueError):
+        p = DEFAULT_PORT
+    if override and override[0] == p:
+        return override[1]
+    return p
+
 
 # ---------------------------------------------------------------- 配置读写
 
@@ -134,6 +168,8 @@ def desired_binding() -> tuple:
             port = int(cfg.get("port") or DEFAULT_PORT)
         except (TypeError, ValueError):
             port = DEFAULT_PORT
+        # 启动期覆盖：旧版占着配置端口时，本实例改用另一个端口；配置端口真正改掉后覆盖自然失效
+        port = port_for_config(port)
     return host, port
 
 

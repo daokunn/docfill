@@ -16,42 +16,49 @@
       <span class="brand-sub">文档智能解析与批量填充</span>
     </div>
     <div class="topbar-right">
-      <span id="statusDot" class="status">● 连接中…</span>
-      <button class="btn ghost" id="btnSettings">⚙ 设置</button>
-      <button class="btn ghost" id="btnLegacy">老模板转换</button>
-      <button class="btn ghost icon" id="btnTheme" title="切换主题">◐</button>
+      <span id="statusDot" class="status" data-tip="本地服务的连接状态与版本号">● 连接中…</span>
+      <button class="btn ghost" id="btnSettings" data-tip="全局设置：主题、重名策略、生成后自动打开/打印、日期格式、自动编号、内网共享、配置备份">⚙ 设置</button>
+      <button class="btn ghost" id="btnLegacy" data-tip="把老的 .doc / .xls 模板转成 .docx / .xlsx，原文件保留；转换结果放在「_已转换」业务下（需本机装有 WPS 或 Office）">老模板转换</button>
+      <button class="btn ghost icon" id="btnTheme" data-tip="切换界面主题：墨青 → 明亮 → 深空 → 护眼">◐</button>
     </div>
   </header>
+
+  <!-- 后台仍是旧版本时显示：告诉用户为什么会看不到新功能，以及怎么处理 -->
+  <div class="stale-banner" id="staleBanner" hidden>
+    <span class="stale-text" id="staleText"></span>
+    <button class="btn small" id="btnStaleReload" data-tip="关闭旧的启动窗口后，重新运行 python start.py，再点这里刷新本页">已重启，刷新页面</button>
+  </div>
 
   <!-- 访问地址：本机自用给本机地址，开了共享再多给内网地址 -->
   <div class="addrbar" id="addrBar">
     <span class="addr-label">访问地址</span>
     <div class="addr-item">
-      <code id="addrLocal">http://127.0.0.1:8765</code>
-      <button class="btn small" id="btnCopyLocal">复制</button>
+      <code id="addrLocal" data-tip="你现在打开的这个地址。127.0.0.1 永远只代表这台电脑自己，只适合本机使用">http://127.0.0.1:8765</code>
+      <button class="btn small" id="btnCopyLocal" data-tip="复制当前地址">复制</button>
     </div>
     <span class="addr-sep">·</span>
     <div class="addr-item" id="addrLanWrap" hidden>
       <span class="addr-label">发给同事</span>
-      <input class="addr-select" id="addrLanSelect" list="addrLanList" placeholder="192.168.1.23:8765">
+      <input class="addr-select" id="addrLanSelect" list="addrLanList" placeholder="192.168.1.23:8765"
+             data-tip="把这一格的地址发给同一局域网/同一 WiFi 的同事，他们用浏览器打开即可（不要发 127.0.0.1）">
       <datalist id="addrLanList"></datalist>
-      <button class="btn small primary" id="btnCopyLan">复制</button>
+      <button class="btn small primary" id="btnCopyLan" data-tip="复制“发给同事”的内网地址。注意：本机必须开着共享开关，且同事与你在同一网段">复制</button>
     </div>
     <span class="addr-hint" id="addrHint"></span>
-    <button class="btn small ghost" id="btnShareQuick" hidden>开启共享</button>
+    <button class="btn small ghost" id="btnShareQuick" data-tip="打开设置里的「内网共享」，让同一局域网的同事也能用浏览器访问">开启共享</button>
   </div>
 
   <!-- 业务栏 -->
   <div class="bizbar">
-    <label class="biz-label">当前业务</label>
-    <select id="bizSelect" class="biz-select"></select>
-    <button class="btn small" id="btnNewBiz">＋ 新建业务</button>
-    <button class="btn small danger-ghost" id="btnDelBiz">删除业务</button>
+    <label class="biz-label" data-tip="业务相当于一个模板分组：每个业务有自己的一套模板和变量，互不干扰">当前业务</label>
+    <select id="bizSelect" class="biz-select" data-tip="切换当前办理的业务；模板、变量表、名单都按业务分开保存"></select>
+    <button class="btn small" id="btnNewBiz" data-tip="新建一个业务（例如按客户类型或表格种类分组），每个业务有自己的模板和变量">＋ 新建业务</button>
+    <button class="btn small danger-ghost" id="btnDelBiz" data-tip="删除当前业务及其全部模板（会二次确认；已生成的文件不受影响）">删除业务</button>
     <span class="biz-meta" id="bizMeta"></span>
     <div class="spacer"></div>
     <div class="mode-tabs">
-      <button class="mode-tab active" data-mode="single">单人填充</button>
-      <button class="mode-tab" data-mode="batch">批量名单</button>
+      <button class="mode-tab active" data-mode="single" data-tip="单人填充：一次填一位客户的资料，马上生成文档">单人填充</button>
+      <button class="mode-tab" data-mode="batch" data-tip="批量名单：导入 Excel/CSV 或粘贴多位客户资料，按名单批量生成，可分批续填">批量名单</button>
     </div>
   </div>
 
@@ -64,17 +71,19 @@
           <div class="card">
             <div class="card-head">
               <h3>模板 <span class="muted" id="tplCount"></span></h3>
-              <button class="btn small" id="btnUploadTpl">＋ 上传模板</button>
+              <button class="btn small" id="btnUploadTpl" data-tip="上传 Word / Excel 模板（.docx / .xlsx / .wps / .et），上传后自动找出模板里的 {{变量}}">＋ 上传模板</button>
             </div>
             <div class="tpl-tools">
               <div class="tpl-scope" role="tablist" aria-label="模板范围">
-                <button class="tpl-scope-btn active" type="button" data-scope="current" role="tab">当前业务</button>
-                <button class="tpl-scope-btn" type="button" data-scope="all" role="tab">全部业务</button>
+                <button class="tpl-scope-btn active" type="button" data-scope="current" role="tab"
+                        data-tip="只显示当前业务下的模板">当前业务</button>
+                <button class="tpl-scope-btn" type="button" data-scope="all" role="tab"
+                        data-tip="按业务分组显示所有业务的模板；点任意模板会自动切换到它所属的业务">全部业务</button>
               </div>
             </div>
             <div class="tpl-search-wrap">
               <input class="tpl-search" id="tplSearch" type="search" autocomplete="off"
-                     placeholder="搜索模板名、业务名或变量名…">
+                     placeholder="搜索模板名、业务名或变量名…" data-tip="搜遍全部业务的模板：可搜模板文件名、业务名、模板里的变量名；多个关键词用空格隔开。按 Ctrl+K 可随时聚焦到这里">
               <kbd class="tpl-kbd">Ctrl K</kbd>
             </div>
             <div class="tpl-recent" id="tplRecent" hidden></div>
@@ -84,12 +93,12 @@
           <div class="card">
             <div class="card-head">
               <h3>智能粘贴</h3>
-              <label class="mini-check"><input type="checkbox" id="multiMode"> 多人</label>
+              <label class="mini-check" data-tip="粘贴的内容里有好几位客户时勾上：会按人拆成多段，识别后加入「批量名单」，不会直接填到右边变量表"><input type="checkbox" id="multiMode"> 多人</label>
             </div>
-            <textarea id="pasteText" rows="7" placeholder="把整段客户资料粘进来，例如：&#10;姓名：张三  身份证号：360700199001011234&#10;手机号：13800138000&#10;激活日期：20260101"></textarea>
+            <textarea id="pasteText" rows="7" placeholder="把整段客户资料粘进来，例如：&#10;姓名：张三  身份证号：360700199001011234&#10;手机号：13800138000&#10;激活日期：20260101" data-tip="把微信/文档里的整段客户资料直接粘进来，不用照着格子一个个敲。支持“姓名：张三”或“张三 身份证号：…”等写法"></textarea>
             <div class="row gap">
-              <button class="btn secondary" id="btnParse">智能识别</button>
-              <button class="btn primary" id="btnParseFill" disabled>识别并填入</button>
+              <button class="btn secondary" id="btnParse" data-tip="只识别、不填入：先看看这段文字能认出哪些姓名、证件号、电话，结果列在下面供核对">智能识别</button>
+              <button class="btn primary" id="btnParseFill" disabled data-tip="识别并把结果自动填进右侧变量表（模板里没有的字段会被忽略）">识别并填入</button>
               <span class="muted" id="parseHint"></span>
             </div>
             <div id="parseResult" class="parse-result"></div>
@@ -98,10 +107,10 @@
           <div class="card">
             <div class="card-head"><h3>历史 / 上次数据</h3></div>
             <div class="row gap wrap">
-              <button class="btn small" id="btnApplyLast">应用上次数据</button>
-              <button class="btn small" id="btnSaveLast">存为上次数据</button>
-              <button class="btn small" id="btnHistory">历史记录</button>
-              <button class="btn small danger-ghost" id="btnNextCase">下一单（清空）</button>
+              <button class="btn small" id="btnApplyLast" data-tip="把上一位客户填过的数据带过来，改几个字就能生成下一位，不用全部重打">应用上次数据</button>
+              <button class="btn small" id="btnSaveLast" data-tip="把当前变量表存成“上次数据”，之后随时可以一键带出">存为上次数据</button>
+              <button class="btn small" id="btnHistory" data-tip="从当前业务的历史生成记录里选一条载入，修改后可重新生成（历史里的自动编号会锁定不变）">历史记录</button>
+              <button class="btn small danger-ghost" id="btnNextCase" data-tip="存好本次数据后清空变量表，准备录入下一位客户">下一单（清空）</button>
             </div>
           </div>
         </div>
@@ -112,30 +121,34 @@
             <div class="card-head">
               <h3>变量表 <span class="muted" id="varCount"></span></h3>
               <div class="row gap">
-                <input class="search" id="varSearch" placeholder="搜索变量…">
-                <button class="btn small secondary" id="btnPreview">试算</button>
+                <input class="search" id="varSearch" placeholder="搜索变量…" data-tip="按变量名筛选下面的行，只影响显示，不会删除变量或已填的值">
+                <button class="btn small secondary" id="btnPreview" data-tip="试算：按当前已填的值算出公式、自动编号等只读变量的结果，先看看对不对，不会生成文件">试算</button>
               </div>
+            </div>
+            <div class="var-hint">
+              <i class="tip-i" data-tip="所有变量都可以留空！&#10;留空也能正常生成文档，只是文档里对应的位置会变成空白。&#10;未填的变量会在生成前提醒你确认一次，不会阻止生成。">?</i>
+              <span><b>留空也能生成</b>：没填的变量，生成时文档里对应位置直接变成空白；填完一格按 <b>回车</b> 会自动跳到下一个变量。</span>
             </div>
             <div class="table-wrap var-wrap">
               <table class="var-table"><thead>
-                <tr><th class="c-group">分组</th><th class="c-name">变量</th><th class="c-val">值</th><th class="c-tag">来源</th></tr>
+                <tr><th class="c-group">分组</th><th class="c-name">变量</th><th class="c-val">值</th><th class="c-tag" data-tip="来源说明：自动编号＝生成时自动发号；公式＝按规则自动计算（只读）；辅助＝用于公式或文件名的辅助变量">来源</th></tr>
               </thead><tbody id="varBody"></tbody></table>
             </div>
           </div>
 
           <!-- 生成设置 -->
           <div class="card">
-            <div class="card-head"><h3>生成设置</h3><span class="muted" id="autoNumInfo"></span></div>
+            <div class="card-head"><h3>生成设置</h3><span class="muted" id="autoNumInfo" data-tip=""></span></div>
             <div class="form-grid">
-              <label class="field"><span>文件名模板</span>
+              <label class="field"><span>文件名模板 <i class="tip-i" data-tip="定制生成文件的名字，可以用 {{变量名}} 和切片，例如 {{姓名}}-{{激活日期}}。&#10;留空＝沿用模板原文件名。">?</i></span>
                 <input id="nameTemplate" placeholder="如 {{姓名}}-{{激活日期}}，留空用模板原名"></label>
-              <label class="field"><span>输出形态</span>
+              <label class="field"><span>输出形态 <i class="tip-i" data-tip="自动：一个模板时直接给文件；多个模板时每人一个文件夹。&#10;平铺：所有生成的文件都放在同一层目录。&#10;每人一个文件夹：按人建子文件夹放他的全部文件。">?</i></span>
                 <select id="outputMode">
                   <option value="">自动（单模板文件/多模板文件夹）</option>
                   <option value="flat">平铺</option>
                   <option value="folder">每人一个文件夹</option>
                 </select></label>
-              <label class="field"><span>填充着色</span>
+              <label class="field"><span>填充着色 <i class="tip-i" data-tip="用颜色标出“填进去的值”，方便核对；模板原有的文字、字体、颜色不会动。&#10;默认不着色，与模板保持一致，可直接打印盖章。">?</i></span>
                 <select id="highlight">
                   <option value="">不着色（与模板一致）</option>
                   <option value="FF0000">红色</option>
@@ -143,14 +156,14 @@
                   <option value="008000">绿色</option>
                   <option value="FFA500">橙色</option>
                 </select></label>
-              <label class="field"><span>文件名预览</span>
+              <label class="field"><span>文件名预览 <i class="tip-i" data-tip="按当前变量实时预览生成的文件名，方便确认命名规则写得对不对。">?</i></span>
                 <code id="filenamePreview" class="preview-line">—</code></label>
             </div>
             <div class="row gap wrap">
-              <label class="check"><input type="checkbox" id="shrinkFont" checked> 溢出时缩小字号保住页数</label>
+              <label class="check" data-tip="当填入的内容比模板占位符长、可能把表格撑到下一页时，允许把该格字号适度缩小以保住页数（关闭则绝不改格式）"><input type="checkbox" id="shrinkFont" checked> 溢出时缩小字号保住页数</label>
             </div>
             <div class="row gap end">
-              <button class="btn primary big" id="btnGenerateSingle">生成文档</button>
+              <button class="btn primary big" id="btnGenerateSingle" data-tip="按当前变量生成文档。没填的变量也可以生成，文档里对应位置会是空白。">生成文档</button>
             </div>
           </div>
         </div>
@@ -163,32 +176,32 @@
         <div class="card-head">
           <h3>名单批次</h3>
           <div class="row gap">
-            <select id="batchSelect" class="small-select"></select>
-            <button class="btn small" id="btnNewBatch">＋ 新建</button>
-            <button class="btn small" id="btnRenameBatch">重命名</button>
-            <button class="btn small danger-ghost" id="btnDeleteBatch">删除</button>
+            <select id="batchSelect" class="small-select" data-tip="切换名单批次：同一个业务可以分多批（例如按日期或来源），每批名单各自独立保存"></select>
+            <button class="btn small" id="btnNewBatch" data-tip="新建一个空白名单批次，方便把不同时间或不同来源的名单分开管理">＋ 新建</button>
+            <button class="btn small" id="btnRenameBatch" data-tip="给当前批次改个名字">重命名</button>
+            <button class="btn small danger-ghost" id="btnDeleteBatch" data-tip="删除当前批次和里面的名单行（不会删除已经生成的文件）">删除</button>
           </div>
         </div>
         <div class="row gap wrap">
-          <button class="btn secondary" id="btnImportRoster">导入 Excel/CSV</button>
-          <button class="btn secondary" id="btnPasteRoster">粘贴导入</button>
-          <button class="btn" id="btnAddRow">＋ 添加空行</button>
-          <button class="btn" id="btnBulkSet">批量设值</button>
-          <button class="btn" id="btnExport">导出名单</button>
-          <button class="btn" id="btnTrash">回收站</button>
+          <button class="btn secondary" id="btnImportRoster" data-tip="从 Excel(.xlsx) 或 CSV 文件导入名单：一行一人，表头列名对应变量名（如 姓名、身份证号）">导入 Excel/CSV</button>
+          <button class="btn secondary" id="btnPasteRoster" data-tip="把多位客户的资料整段粘贴进来，自动按人拆成多行加入名单；按姓名去重，已存在的只补空白项">粘贴导入</button>
+          <button class="btn" id="btnAddRow" data-tip="在名单末尾手动添加一个空行">＋ 添加空行</button>
+          <button class="btn" id="btnBulkSet" data-tip="批量设值：把某一列统一设成同一个值（例如同一天日期、同一个单位），可选全部行/筛选行/选中行">批量设值</button>
+          <button class="btn" id="btnExport" data-tip="把当前批次名单导出成 Excel 文件下载到本机">导出名单</button>
+          <button class="btn" id="btnTrash" data-tip="回收站：查看从名单里删除的行，误删可以在这里恢复">回收站</button>
           <div class="spacer"></div>
-          <select id="batchFilter" class="small-select">
+          <select id="batchFilter" class="small-select" data-tip="按生成状态筛选显示：全部 / 还没生成 / 已经生成">
             <option value="all">全部</option>
             <option value="pending">待补充/未生成</option>
             <option value="generated">已生成</option>
           </select>
         </div>
         <div class="row gap wrap batch-gen-row">
-          <label class="check"><input type="checkbox" id="batchShrink" checked> 溢出缩字号</label>
-          <input class="search" id="batchNameTpl" placeholder="文件名模板（如 {{姓名}}）">
+          <label class="check" data-tip="生成时如果填入的内容比占位符长、可能撑到下一页，自动把该格字号适度缩小以保住页数"><input type="checkbox" id="batchShrink" checked> 溢出缩字号</label>
+          <input class="search" id="batchNameTpl" placeholder="文件名模板（如 {{姓名}}）" data-tip="批量生成时的文件名模板，如 {{姓名}}-{{激活日期}}；留空则沿用模板原文件名">
           <div class="spacer"></div>
-          <button class="btn primary" id="btnGenSelected">生成选中行</button>
-          <button class="btn secondary" id="btnGenPending">生成未生成</button>
+          <button class="btn primary" id="btnGenSelected" data-tip="只为名单里勾选的那些行生成文档">生成选中行</button>
+          <button class="btn secondary" id="btnGenPending" data-tip="为名单里所有还没生成过的行生成文档（已生成的会跳过，不会重复生成）">生成未生成</button>
         </div>
       </div>
 
@@ -207,7 +220,7 @@
   <!-- 结果浮层 -->
   <div class="result-panel" id="resultPanel" hidden>
     <div class="result-head"><span id="resultTitle">生成结果</span>
-      <button class="btn small" id="btnCloseResult">关闭</button></div>
+      <button class="btn small" id="btnCloseResult" data-tip="收起结果面板">关闭</button></div>
     <div class="result-body" id="resultBody"></div>
   </div>
 
@@ -239,16 +252,16 @@
   </div>
   <div class="settings-body">
     <div class="stab-pane active" id="stab-common">
-      <label class="field"><span>界面主题</span>
+      <label class="field"><span>界面主题 <i class="tip-i" data-tip="切换界面配色：墨青 / 明亮 / 深空 / 护眼，只影响网页外观，不影响生成的文档">?</i></span>
         <select id="setTheme"><option value="ink">墨青</option><option value="light">明亮</option><option value="dark">深空</option><option value="sepia">护眼</option></select></label>
-      <label class="field"><span>重名策略</span>
+      <label class="field"><span>重名策略 <i class="tip-i" data-tip="生成时遇到同名文件怎么办：&#10;追加序号＝自动改名（如 张三(2).docx），最安全；&#10;覆盖＝直接用新文件替换旧文件；&#10;跳过＝已存在就不生成。">?</i></span>
         <select id="setRename"><option value="append_seq">追加序号</option><option value="overwrite">覆盖</option><option value="skip">跳过</option></select></label>
-      <label class="check"><input type="checkbox" id="setOpenFolder"> 生成后自动打开输出目录</label>
-      <label class="check"><input type="checkbox" id="setClearAfter"> 生成后自动清空单人变量表</label>
-      <label class="check"><input type="checkbox" id="setOpenFiles"> 生成后用本机默认程序打开文档（需本机装有 Office/WPS）</label>
-      <label class="field"><span>打开范围</span>
+      <label class="check" data-tip="生成完成后自动用资源管理器/访达打开输出文件夹，方便马上看到文件"><input type="checkbox" id="setOpenFolder"> 生成后自动打开输出目录</label>
+      <label class="check" data-tip="生成成功后自动清空单人变量表，方便直接录入下一位客户（历史/上次数据仍会保留）"><input type="checkbox" id="setClearAfter"> 生成后自动清空单人变量表</label>
+      <label class="check" data-tip="生成完成后调用本机默认程序（Word/WPS）打开文档，需本机装有 Office 或 WPS"><input type="checkbox" id="setOpenFiles"> 生成后用本机默认程序打开文档（需本机装有 Office/WPS）</label>
+      <label class="field"><span>打开范围 <i class="tip-i" data-tip="生成多个文件时，是全部打开，还是只打开第一个">?</i></span>
         <select id="setOpenFilesMode"><option value="all">全部生成的文件</option><option value="first">仅第一个文件</option></select></label>
-      <label class="check"><input type="checkbox" id="setAutoPrint"> 打开后自动打印</label>
+      <label class="check" data-tip="勾选后，打开生成的文档会自动发送到打印机。属于尽力而为：失败不影响已生成的文件"><input type="checkbox" id="setAutoPrint"> 打开后自动打印</label>
       <div class="row gap wrap">
         <label class="field" style="flex:0 0 120px"><span>打印份数</span>
           <input type="number" id="setPrintCopies" min="1" max="99" value="1"></label>
@@ -258,53 +271,53 @@
       <div class="muted" style="font-size:12px">打印为“尽力而为”：Windows 走资源管理器打印动词，macOS/Linux 走 lp/lpr；失败不影响已生成的文件。</div>
     </div>
     <div class="stab-pane" id="stab-fill">
-      <label class="check"><input type="checkbox" id="setHighlight"> 生成前默认开启填充值着色</label>
-      <label class="check"><input type="checkbox" id="setValidation"> 生成前校验变量（身份证/手机号/邮箱等）</label>
-      <label class="check"><input type="checkbox" id="setBuiltin"> 内置校验自动套用（按变量名）</label>
-      <label class="check"><input type="checkbox" id="setShrink"> 单元格溢出时缩小字号保住页数</label>
+      <label class="check" data-tip="勾选后，生成时默认用颜色标出填入的值，方便核对；默认关闭，生成的文档与模板样式保持一致"><input type="checkbox" id="setHighlight"> 生成前默认开启填充值着色</label>
+      <label class="check" data-tip="生成前检查身份证校验位、手机号格式等明显填错的地方，只提醒、不阻止生成"><input type="checkbox" id="setValidation"> 生成前校验变量（身份证/手机号/邮箱等）</label>
+      <label class="check" data-tip="按变量名自动套用内置校验：身份证号含校验位、手机号 11 位、邮箱格式，无需自己配置"><input type="checkbox" id="setBuiltin"> 内置校验自动套用（按变量名）</label>
+      <label class="check" data-tip="当填入的内容比占位符长、可能把表格撑到下一页时，允许把该格字号适度缩小以保住页数（最多缩到 70%）"><input type="checkbox" id="setShrink"> 单元格溢出时缩小字号保住页数</label>
     </div>
     <div class="stab-pane" id="stab-date">
-      <label class="field"><span>日期输出格式</span>
+      <label class="field"><span>日期输出格式 <i class="tip-i" data-tip="内部统一识别日期，写进文档时按这里的格式输出；例如选 20260101 会把 2026-01-05 写成 20260105">?</i></span>
         <select id="setDateFormat">
           <option value="YYYY年M月D日">2026年1月1日</option>
           <option value="YYYY-MM-DD">2026-01-01</option>
           <option value="YYYYMMDD">20260101</option>
           <option value="YYYY/MM/DD">2026/01/01</option>
         </select></label>
-      <div class="field"><span>自动编号字段</span>
+      <div class="field"><span>自动编号字段 <i class="tip-i" data-tip="给某些变量开启自动发号（例如 档案号、合同编号）。&#10;左边填变量名（要和模板里的变量同名），右边填起始号，生成一份文档就自动往下发一个号。&#10;配置后变量表对应行会显示「自动编号」标签：留空自动取号，也能手填改写。">?</i></span>
         <div class="auto-num-editor">
           <div id="autoNumRows"></div>
-          <button class="btn small" id="btnAddAutoNum">＋ 添加编号字段</button>
+          <button class="btn small" id="btnAddAutoNum" data-tip="添加一个自动发号的变量">＋ 添加编号字段</button>
         </div>
       </div>
-      <label class="field"><span>手动改编号</span>
+      <label class="field"><span>手动改编号 <i class="tip-i" data-tip="当你在变量表里手动改写自动编号的值时：&#10;仅本次生效＝只影响这一份；&#10;同时推进账本＝下一份从你改的号码继续往下发。">?</i></span>
         <select id="setNumberMode"><option value="once">仅本次生效</option><option value="book">同时推进账本</option></select></label>
     </div>
     <div class="stab-pane" id="stab-data">
       <div class="row gap wrap">
-        <button class="btn secondary" id="btnBackup">导出配置包</button>
-        <label class="btn" style="cursor:pointer">导入配置包<input type="file" id="restoreInput" accept=".zip" hidden></label>
-        <button class="btn danger-ghost" id="btnClearHistory">清空历史数据</button>
+        <button class="btn secondary" id="btnBackup" data-tip="把设置、别名、识别规则、校验规则（可选含历史数据）打包下载，换电脑时可一键还原">导出配置包</button>
+        <label class="btn" style="cursor:pointer" data-tip="导入之前导出的配置包，会覆盖当前设置与规则（会先确认）">导入配置包<input type="file" id="restoreInput" accept=".zip" hidden></label>
+        <button class="btn danger-ghost" id="btnClearHistory" data-tip="清空当前业务保存的历史填充数据，不影响模板和已生成的文件">清空历史数据</button>
       </div>
       <p class="muted">配置包包含设置、别名、识别规则、校验规则；可选包含历史数据。</p>
-      <label class="check"><input type="checkbox" id="backupHistory"> 导出时包含历史数据</label>
+      <label class="check" data-tip="勾上则导出的配置包里连同历史填充记录一起带走；不勾只带配置"><input type="checkbox" id="backupHistory"> 导出时包含历史数据</label>
     </div>
     <div class="stab-pane" id="stab-share">
-      <label class="check"><input type="checkbox" id="setShareMode"> 允许同一局域网的同事访问（内网共享）</label>
+      <label class="check" data-tip="开启后本机服务同时监听局域网地址，同一网段的同事可用浏览器访问；关闭则只有这台电脑能用"><input type="checkbox" id="setShareMode"> 允许同一局域网的同事访问（内网共享）</label>
       <p class="muted" style="margin:6px 0 10px">默认关闭，只监听本机 127.0.0.1。开关共享或改端口保存后<b>立即生效</b>，无需重启服务；口令与白名单原本就是即时生效。</p>
 
       <div class="row gap wrap">
-        <label class="field" style="flex:0 0 150px"><span>端口</span>
+        <label class="field" style="flex:0 0 150px"><span>端口 <i class="tip-i" data-tip="网页服务使用的端口，默认 8765。被别的程序占用时保存会提示并自动恢复原来的端口，不会把服务弄挂">?</i></span>
           <input type="number" id="setSharePort" min="1" max="65535" value="8765"></label>
         <label class="field" style="flex:1"><span>访问口令（至少 4 位，留空表示不修改）</span>
           <input type="password" id="setSharePassword" placeholder="白名单之外的同事需要输入"></label>
       </div>
-      <label class="check"><input type="checkbox" id="setClearPassword"> 清除现有口令（之后仅白名单可访问）</label>
+      <label class="check" data-tip="清掉已设的口令；之后只有 IP 白名单里的同事能访问，其余会被拒绝"><input type="checkbox" id="setClearPassword"> 清除现有口令（之后仅白名单可访问）</label>
 
-      <label class="field"><span>IP 白名单（每行一个，支持 192.168.1.0/24 这种网段；命中的免密）</span>
+      <label class="field"><span>IP 白名单（每行一个，支持 192.168.1.0/24 这种网段；命中的免密） <i class="tip-i" data-tip="白名单里的电脑打开时不用输口令，适合固定几台同事电脑；&#10;支持单个 IP（192.168.1.23）或网段（192.168.1.0/24）">?</i></span>
         <textarea id="setWhitelist" rows="4" placeholder="192.168.1.0/24&#10;10.0.0.23"></textarea></label>
 
-      <label class="check"><input type="checkbox" id="setRemoteHostActions"> 允许同事远程触发"打开文件 / 打印"（默认关闭，开启后会在本机弹窗与打印）</label>
+      <label class="check" data-tip="默认关闭更安全：同事只能生成并下载文件，不会在你电脑上弹 Word 或打印。勾上后同事点打开/打印会在你本机执行"><input type="checkbox" id="setRemoteHostActions"> 允许同事远程触发"打开文件 / 打印"（默认关闭，开启后会在本机弹窗与打印）</label>
 
       <div class="share-status" id="shareStatus"></div>
       <div class="row gap" style="margin-top:10px">
@@ -316,7 +329,7 @@
       </p>
     </div>
   </div>
-  <div class="modal-foot"><button class="btn primary" id="btnSaveSettings">保存设置</button></div>
+  <div class="modal-foot"><button class="btn primary" id="btnSaveSettings" data-tip="保存全部设置；其中内网共享开关与端口保存后立即生效，无需重启">保存设置</button></div>
 </div></div>
 
 <!-- ========== 历史弹窗 ========== -->
@@ -385,6 +398,7 @@
 <input type="file" id="rosterInput" accept=".xlsx,.xlsm,.csv,.txt" hidden>
 
 <div id="toast" class="toast" hidden></div>
+<div id="tipBox" class="tip-box" role="tooltip" hidden></div>
 <script src="/static/app.js"></script>
 </body>
 </html>

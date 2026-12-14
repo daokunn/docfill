@@ -33,7 +33,7 @@ if str(ROOT) not in sys.path:
 try:
     from app_paths import APP_VERSION as VERSION
 except Exception:  # 极端情况下兜底，避免启动器直接崩
-    VERSION = "1.2.1"
+    VERSION = "1.2.2"
 
 DEFAULT_PORT = int(os.environ.get("DOCELL_PORT", "8765"))
 BANNER = r"""
@@ -91,13 +91,19 @@ def _configured_port() -> int:
         return DEFAULT_PORT
 
 
-def _pick_port() -> int:
-    """选一个可用端口：默认端口被占用则顺延最多 20 个。"""
+def _pick_port(skip_base: bool = False) -> int:
+    """选一个可用端口：默认端口被占用则顺延最多 20 个。
+
+    skip_base=True：已知默认端口上是「旧版本的 DocFill」，不要复用它，直接从下一个端口开始找。
+    """
     base = _configured_port()
-    if _port_available(base):
+    if not skip_base and _port_available(base):
         return base
-    print(f"  端口 {base} 已被占用，正在寻找可用端口…")
-    for p in range(base + 1, base + 21):
+    if skip_base:
+        print(f"  正在寻找其他可用端口（跳过被旧版占用的 {base}）…")
+    else:
+        print(f"  端口 {base} 已被占用，正在寻找可用端口…")
+    for p in range(base + 1, min(base + 21, 65536)):
         if _port_available(p):
             return p
     raise RuntimeError(
@@ -135,29 +141,43 @@ def main():
         sys.exit(1)
 
     try:
-        from webapp.server import Handler, ListenerManager, probe_running
+        from webapp.server import Handler, ListenerManager, probe_info
         from webapp import share
     except Exception as e:
         print(f"  ✗ 加载服务失败：{type(e).__name__}: {e}")
         input("\n按回车键退出…")
         sys.exit(1)
 
-    # 已有实例在跑：直接复用，绝不再起一个（多实例会让页面时好时坏）
+    # 已有同版本实例在跑：直接复用，绝不再起一个（多实例会让页面时好时坏）
     base_port = _configured_port()
-    if probe_running(base_port):
-        url = f"http://127.0.0.1:{base_port}"
-        print(f"  ✓ 检测到 DocFill 已在运行：{url}")
-        print("  ✓ 直接打开浏览器，不重复启动服务")
-        _open_browser_later(url, delay=0.3)
-        time.sleep(2.5)
-        return
+    info = probe_info(base_port)
+    stale_since = None
+    if info:
+        running_version = str(info.get("version") or "")
+        if running_version == VERSION:
+            url = f"http://127.0.0.1:{base_port}"
+            print(f"  ✓ 检测到 DocFill 已在运行：{url}")
+            print("  ✓ 直接打开浏览器，不重复启动服务")
+            _open_browser_later(url, delay=0.3)
+            time.sleep(2.5)
+            return
+        # 端口上是旧版本的进程（改代码后没重启、或旧版还在跑）：绝不能复用，
+        # 否则页面是新的、后台是旧的，新功能全都看不到。自动换端口启动新版。
+        stale_since = running_version or "未知"
+        print(f"  ! 检测到端口 {base_port} 上运行的仍是旧版本 v{stale_since}，当前代码是 v{VERSION}")
+        print("    → 不复用旧服务；将在下一个可用端口启动新版本（旧服务可稍后关掉）")
 
+    skip_base = stale_since is not None
     try:
-        port = _pick_port()
+        port = _pick_port(skip_base=skip_base)
     except RuntimeError as e:
         print("  ✗ " + str(e))
         input("\n按回车键退出…")
         sys.exit(1)
+
+    if skip_base:
+        # 让热切换/状态展示知道：配置端口被旧版占着，本实例实际用 port
+        share.set_port_override(base_port, port)
 
     share_cfg = share.load()
     host = "0.0.0.0" if share_cfg.get("share_mode") else "127.0.0.1"
@@ -183,6 +203,9 @@ def main():
     print()
     print("  " + "=" * 58)
     print(f"  ✓ 服务已就绪：{urls['base']}")
+    if stale_since:
+        print(f"  ! 旧版本 v{stale_since} 还占着端口 {base_port}，本实例改用新端口 {port} 运行")
+        print("    （旧窗口可以关掉；关掉后下次启动会自动回到默认端口）")
     print("  ✓ 浏览器将自动打开；若未打开，请手动复制上面的地址")
     print("  ✓ 所有数据仅在本机处理，不会上传到任何服务器")
     print("  ✓ 内网共享开关与端口在界面保存后立即生效，无需重启")

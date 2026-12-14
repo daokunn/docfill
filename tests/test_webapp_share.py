@@ -443,3 +443,104 @@ def test_share_toggle_and_port_change_take_effect_immediately(tmp_path):
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait(timeout=5)
+
+
+# ---------------------------------------------------------------- 启动期端口覆盖（旧版占着默认端口）
+
+def test_port_override_when_old_instance_holds_port(share_env, monkeypatch):
+    """配置端口被旧版占着时，本实例实际用另一个端口；对外展示/热切换保持一致。"""
+    share = share_env
+    monkeypatch.setattr(share, "_port_override", None)
+    try:
+        share.save({"port": 8765, "share_mode": False})
+        assert share.desired_binding() == ("127.0.0.1", 8765)
+        share.set_port_override(8765, 8899)
+        assert share.desired_binding() == ("127.0.0.1", 8899)
+        assert share.port_for_config(8765) == 8899
+        # 用户真正把配置端口改成别的值后，覆盖不再生效
+        assert share.port_for_config(8770) == 8770
+        # 监听运行态与覆盖后的目标一致 → bound_matches 为 True，界面不会误报
+        share.set_runtime("127.0.0.1", 8899, "", managed=True)
+        st = share.public_state("127.0.0.1", 8899)
+        assert st["bound_port"] == 8899 and st["bound_matches"] is True
+        share.clear_port_override()
+        assert share.desired_binding()[1] == 8765
+        assert share.public_state("127.0.0.1", 8899)["bound_matches"] is False
+    finally:
+        share.clear_port_override()
+        share.set_runtime("", 0, "", managed=False)
+
+
+def test_start_py_avoids_stale_version_on_same_port(tmp_path, monkeypatch):
+    """端口上跑着旧版本 v1.2.0 时，start.py 不复用它，而是换端口拉起当前版本。"""
+    import http.server
+    import threading
+
+    from app_paths import APP_VERSION
+
+    class OldHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/api/health":
+                body = json.dumps({"ok": True, "version": "1.2.0"}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    old = http.server.ThreadingHTTPServer(("127.0.0.1", 0), OldHandler)
+    old_port = int(old.server_address[1])
+    t = threading.Thread(target=old.serve_forever, daemon=True)
+    t.start()
+
+    (tmp_path / "config").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "config" / "webapp.json").write_text(
+        json.dumps({"share_mode": False, "port": old_port}), encoding="utf-8")
+    env = os.environ.copy()
+    env.update({"DOCFILL_APP_DIR": str(tmp_path), "DOCELL_NO_BROWSER": "1", "PYTHONUNBUFFERED": "1"})
+    env.pop("DOCELL_PORT", None)
+    env.pop("FILL_PORT", None)
+    proc = subprocess.Popen(
+        [sys.executable, str(ROOT / "start.py")],
+        cwd=str(ROOT), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, encoding="utf-8", errors="replace",
+    )
+    try:
+        new_port = None
+        deadline = time.time() + 30
+        while time.time() < deadline and new_port is None:
+            if proc.poll() is not None:
+                break
+            for p in range(old_port + 1, old_port + 21):
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{p}/api/health", timeout=0.4) as r:
+                        data = json.loads(r.read().decode("utf-8"))
+                    if data.get("ok") and data.get("version") == APP_VERSION:
+                        new_port = p
+                        break
+                except Exception:
+                    continue
+            if new_port is None:
+                time.sleep(0.3)
+        assert new_port is not None and new_port != old_port, "启动器没有换端口启动新版本"
+        # 新实例的共享状态：端口与配置端口（旧端口）不同，但监听应与目标一致，不能误报不匹配
+        with urllib.request.urlopen(f"http://127.0.0.1:{new_port}/api/share/state", timeout=3) as r:
+            st = json.loads(r.read().decode("utf-8"))["state"]
+        assert st["port"] == new_port
+        assert st["bound_port"] == new_port and st["bound_matches"] is True
+    finally:
+        proc.terminate()
+        try:
+            out, _ = proc.communicate(timeout=8)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out, _ = proc.communicate(timeout=5)
+        old.shutdown()
+        old.server_close()
+    assert "旧版本 v1.2.0" in out and "不复用旧服务" in out

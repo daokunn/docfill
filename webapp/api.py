@@ -474,7 +474,7 @@ def preflight_check(body: dict, qs: dict) -> dict:
         "empty": format_missing_section(empty),
         "empty_count": len(empty),
         "issues": issues,
-        "summary": f"业务「{business}」有 {len(empty)} 个必填变量为空，{len(issues)} 个校验问题。",
+        "summary": f"业务「{business}」有 {len(empty)} 个变量还没填（留空也能生成），{len(issues)} 个校验提醒。",
     }
 
 

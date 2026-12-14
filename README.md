@@ -7,7 +7,7 @@
 <p><b>把一段客户资料，变成一整套填好的 Word / Excel 文档。</b></p>
 
 <p>
-  <img src="https://img.shields.io/badge/version-v1.2.1-16A34A" alt="v1.2.1" />
+  <img src="https://img.shields.io/badge/version-v1.2.2-16A34A" alt="v1.2.2" />
   <img src="https://img.shields.io/badge/Windows-0078D4?logo=windows&logoColor=white" alt="Windows" />
   <img src="https://img.shields.io/badge/信创Linux_·_麒麟_·_ARM-EE3124?logo=linux&logoColor=white" alt="Linux" />
   <img src="https://img.shields.io/badge/离线-100%25-16A34A" alt="离线" />
@@ -22,8 +22,8 @@
 
 | 你的情况 | 选这个 | 怎么开始 |
 | --- | --- | --- |
-| **Windows 办公机**，不想碰 Python | 桌面版 | 下载 `DocFill-v1.2.1.exe` → 双击。想启动更快可下 `DocFill-v1.2.1-portable.zip` |
-| **信创 Linux / 麒麟 / ARM / Mac**，或习惯用浏览器 | 网页版 | 下载 `DocFill-v1.2.1-web.zip` 解压 → `python start.py`（要 Python 3.8+） |
+| **Windows 办公机**，不想碰 Python | 桌面版 | 下载 `DocFill-v1.2.2.exe` → 双击。想启动更快可下 `DocFill-v1.2.2-portable.zip` |
+| **信创 Linux / 麒麟 / ARM / Mac**，或习惯用浏览器 | 网页版 | 下载 `DocFill-v1.2.2-web.zip` 解压 → `python start.py`（要 Python 3.8+） |
 | **想改代码** | 源码 | `git clone` 后按下面步骤跑 |
 
 全部下载在 **[Releases](https://github.com/daokunn/docfill/releases/latest)**。
@@ -51,13 +51,13 @@
 
 ### 桌面版（Windows）
 
-下载 `DocFill-v1.2.1.exe`，双击即可，不用安装。
+下载 `DocFill-v1.2.2.exe`，双击即可，不用安装。
 
-想要更快的启动速度或批量部署，下载 `DocFill-v1.2.1-portable.zip`，解压后运行 `DocFill/DocFill.exe`（整个 `DocFill` 文件夹一起拷走）。
+想要更快的启动速度或批量部署，下载 `DocFill-v1.2.2-portable.zip`，解压后运行 `DocFill/DocFill.exe`（整个 `DocFill` 文件夹一起拷走）。
 
 ### 网页版（全平台，含信创 ARM）
 
-从 Release 下载 `DocFill-v1.2.1-web.zip` 解压（或直接用仓库源码），在解压目录执行：
+从 Release 下载 `DocFill-v1.2.2-web.zip` 解压（或直接用仓库源码），在解压目录执行：
 
 ```bash
 # 1. 装依赖（只需一次；等价于 pip install python-docx openpyxl）
@@ -125,13 +125,14 @@ python start.py
 
 ## 版本
 
-**当前版本 v1.2.1**
+**当前版本 v1.2.2**
 
-- 网页版模板区新增**全局搜索**：一处搜模板名、业务名、变量名，跨全部业务；点结果自动切到所属业务并高亮
-- 新增「当前业务 / 全部业务」视图切换、**最近使用**快捷条；`Ctrl+K` 或 `/` 聚焦搜索，`↑↓` 选择、`Enter` 打开
-- 自动记住上次用的业务，以及每个业务上次选中的模板
-- 内网共享开关与端口**保存即生效**（约 0.2 秒热切换监听，无需重启）；仅本机模式不再显示"发给同事"，避免发错地址
-- 仅本机模式下地址栏只展示本机地址，共享开启后才出现"发给同事"内网地址栏
+- **变量表更顺手**：点击/聚焦变量格时输入框明显放大并高亮当前行；填完一格按**回车**自动跳到下一个变量（`Shift+回车` 回上一个，最后一个再按回车跳到【生成文档】）
+- **不再用星号暗示“必填”**：所有变量都能留空——留空照样生成，文档里对应位置直接变成空白；表格上方写明规则，生成前只提醒不阻止
+- **修复自动编号标签被挤成两行**，并给来源加解释
+- **补齐悬停解释**：按钮、标签、设置项鼠标放上去（或键盘聚焦）就有中文说明，看不懂的功能不用猜
+- **升级后不再“看不到新功能”**：`start.py` 发现端口上跑着旧版本时会自动换端口启动新版；页面与后台版本不一致时顶部会醒目提示怎么重启
+- 网页版模板**全局搜索**、当前/全部业务视图、**最近使用**、`Ctrl+K`；内网共享开关与端口**保存即生效**（约 0.2 秒热切换，失败自动回滚）
 
 历史版本更新记录见 [CHANGELOG.md](CHANGELOG.md)。
 

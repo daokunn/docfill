@@ -44,10 +44,29 @@ def test_index_and_static(api):
     # 模板全局搜索区与共享即时生效文案
     assert 'id="tplSearch"' in html and 'data-scope="all"' in html
     assert "立即生效" in html and "需重启服务生效" not in html
+    # v1.2.2：悬停解释、旧版本横幅、留空也能生成、设置项 ? 图标
+    assert 'id="tipBox"' in html and 'id="staleBanner"' in html
+    assert "留空也能生成" in html and "回车" in html
+    assert 'class="tip-i"' in html and "data-tip=" in html
+    assert "自动编号 &lt;" not in html and ">自动编号</span>" not in html  # 标签由前端按来源生成
 
     status, data = api.get("/static/style.css")
     assert status == 200
-    assert ".result-panel" in data.get("_raw", "")
+    css = data.get("_raw", "")
+    assert ".result-panel" in css
+    assert ".tip-box" in css and ".stale-banner" in css
+    assert "tr:focus-within" in css and "input:focus" in css
+    assert ".req .c-name::after" not in css, "不能再给变量名加必填星号"
+    assert "white-space:nowrap" in css.split(".tag{", 1)[1].split("}", 1)[0]
+
+    # 前端页面版本必须与后台版本一致，否则会出现“页面新、后台旧”的错配
+    from app_paths import APP_VERSION
+    status, data = api.get("/static/app.js")
+    assert status == 200
+    js = data.get("_raw", "")
+    assert f"const UI_VERSION = '{APP_VERSION}'" in js
+    assert "function moveVarFocus" in js and "staleBanner" in js
+    assert "必填变量为空" not in js and "仍然生成？" not in js
 
 
 def test_unknown_routes(api):
