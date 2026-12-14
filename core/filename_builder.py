@@ -29,8 +29,9 @@ _ILLEGAL_CHARS = re.compile(r'[\\/:*?"<>|\r\n\t]')
 
 
 def _clean(text: Any) -> str:
-    """清理文件名：去非法字符、压缩空白、去首尾空点与空格。"""
+    """清理文件名：去非法字符、消除 .. 路径片段、压缩空白、去首尾空点与空格。"""
     value = _ILLEGAL_CHARS.sub("_", str(text if text is not None else ""))
+    value = re.sub(r"\.{2,}", "_", value)  # 不允许出现 .. 片段，彻底杜绝目录穿越
     value = re.sub(r"\s+", " ", value).strip()
     value = value.strip(". ")
     return value

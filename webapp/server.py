@@ -37,6 +37,30 @@ except ImportError:  # pragma: no cover
     class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
         daemon_threads = True
 
+
+class DocFillServer(ThreadingHTTPServer):
+    """独占端口的服务类。
+
+    HTTPServer 默认 allow_reuse_address=True，在 Windows 上这会允许两个进程
+    同时监听同一端口：请求被随机分给其中一个，命中已停止服务的实例时就
+    表现为「页面打不开 / 连接被重置」。这里关掉它，让第二个实例绑定时
+    直接失败，从而被 start.py 的「已有实例探测」拦下并复用现有实例。
+    """
+    allow_reuse_address = False
+    daemon_threads = True
+
+
+def probe_running(port: int, timeout: float = 1.5) -> bool:
+    """该端口上是否已有一个健康的 DocFill 服务在运行。"""
+    import urllib.request
+    try:
+        with urllib.request.urlopen(
+                f"http://127.0.0.1:{port}/api/health", timeout=timeout) as r:
+            data = json.loads(r.read().decode("utf-8", "replace"))
+            return bool(data.get("ok")) and "version" in data
+    except Exception:
+        return False
+
 APP_TITLE = "DocFill 本地服务"
 from app_paths import APP_VERSION as VERSION  # 与桌面端共用一个版本号
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -354,11 +378,18 @@ def main():
                or os.environ.get("FILL_PORT")
                or cfg.get("port") or share.DEFAULT_PORT)
     host = "0.0.0.0" if cfg.get("share_mode") else "127.0.0.1"
+
+    # 已有实例在跑就直接复用，绝不再绑一个（多实例会让页面时好时坏）
+    if probe_running(port):
+        print(f"DocFill 已在运行：http://127.0.0.1:{port}")
+        print("直接用浏览器打开上面的地址即可，不需要重复启动。")
+        return
+
     try:
-        srv = ThreadingHTTPServer((host, port), Handler)
+        srv = DocFillServer((host, port), Handler)
     except OSError as e:
-        print(f"启动失败：{host}:{port} 无法监听（{e}）。端口被占用时可用 "
-              f"DOCELL_PORT=9000 指定其他端口。")
+        print(f"启动失败：{host}:{port} 无法监听（{e}）。")
+        print("端口被其他程序占用时，可用 DOCELL_PORT=9000 指定其他端口。")
         raise SystemExit(1)
 
     print(f"{APP_TITLE} 启动：http://127.0.0.1:{port}")

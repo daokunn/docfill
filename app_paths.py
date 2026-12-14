@@ -21,7 +21,7 @@ import shutil
 import sys
 
 APP_NAME = "DocFill"
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.2.0"
 
 
 def is_frozen() -> bool:
@@ -43,6 +43,7 @@ else:
 # 测试 / 多实例隔离：DOCFILL_APP_DIR 可把全部可写数据（config、状态、模板、输出）
 # 指到另一个目录，仓库本身保持干净。只读资源仍从程序目录读取。
 _ENV_APP_DIR = os.environ.get("DOCFILL_APP_DIR", "").strip()
+IS_ISOLATED = bool(_ENV_APP_DIR)
 if _ENV_APP_DIR:
     APP_DIR = os.path.abspath(os.path.expanduser(_ENV_APP_DIR))
     os.makedirs(APP_DIR, exist_ok=True)

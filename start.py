@@ -29,7 +29,12 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-VERSION = "1.1.1"
+# 版本号只有一个来源：app_paths.APP_VERSION（与桌面端、网页服务、exe 资源一致）
+try:
+    from app_paths import APP_VERSION as VERSION
+except Exception:  # 极端情况下兜底，避免启动器直接崩
+    VERSION = "1.2.0"
+
 DEFAULT_PORT = int(os.environ.get("DOCELL_PORT", "8765"))
 BANNER = r"""
    ____       _   _  ___ _   _  _____
@@ -130,12 +135,22 @@ def main():
         sys.exit(1)
 
     try:
-        from webapp.server import Handler, ThreadingHTTPServer
+        from webapp.server import Handler, DocFillServer, probe_running
         from webapp import share
     except Exception as e:
         print(f"  ✗ 加载服务失败：{type(e).__name__}: {e}")
         input("\n按回车键退出…")
         sys.exit(1)
+
+    # 已有实例在跑：直接复用，绝不再起一个（多实例会让页面时好时坏）
+    base_port = _configured_port()
+    if probe_running(base_port):
+        url = f"http://127.0.0.1:{base_port}"
+        print(f"  ✓ 检测到 DocFill 已在运行：{url}")
+        print("  ✓ 直接打开浏览器，不重复启动服务")
+        _open_browser_later(url, delay=0.3)
+        time.sleep(2.5)
+        return
 
     try:
         port = _pick_port()
@@ -147,7 +162,7 @@ def main():
     share_cfg = share.load()
     host = "0.0.0.0" if share_cfg.get("share_mode") else "127.0.0.1"
     try:
-        server = ThreadingHTTPServer((host, port), Handler)
+        server = DocFillServer((host, port), Handler)
     except OSError as e:
         print(f"  ✗ 无法绑定 {host}:{port} —— {e}")
         input("\n按回车键退出…")

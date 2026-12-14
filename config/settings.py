@@ -8,7 +8,7 @@ import json
 import os
 from typing import Any, Dict, Optional
 
-from app_paths import config_path
+from app_paths import APP_DIR, IS_ISOLATED, config_path
 
 # 配置文件路径：打包后位于 exe 同目录的 config/ 下（可持久化），开发时位于本文件同目录
 SETTINGS_FILE = config_path("settings.json", writable=True)
@@ -143,6 +143,28 @@ class Settings:
                 self._data = dict(DEFAULT_SETTINGS)
                 self.save()
         else:
+            self.save()
+        self._apply_isolated_roots()
+
+    def _apply_isolated_roots(self) -> None:
+        """隔离模式（DOCFILL_APP_DIR）：模板/输出根目录强制落在隔离目录内。
+
+        否则从程序目录复制来的 settings.json 会带着旧的绝对路径，
+        数据会写回真实工作区，测试之间互相串扰；也避免误写用户真实目录。
+        """
+        if not IS_ISOLATED:
+            return
+        isolated = {
+            "template_root_dir": os.path.join(APP_DIR, "templates"),
+            "output_root_dir": os.path.join(APP_DIR, "generated"),
+        }
+        changed = False
+        for key, value in isolated.items():
+            if self._data.get(key) != value:
+                self._data[key] = value
+                changed = True
+            os.makedirs(value, exist_ok=True)
+        if changed:
             self.save()
 
     def reload(self) -> None:

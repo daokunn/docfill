@@ -350,14 +350,17 @@ def test_auto_number_increments(api):
 
 
 def test_name_template_cannot_escape_output(api, app_dir):
+    api.create_business("T01越界")
+    _ok(*api.upload("T01越界", "越界.docx", docx_bytes(["姓名：{{姓名}}"])))
     status, data = api.generate_single(
-        "T01基础", _gen_values(name="越界"),
+        "T01越界", {"姓名": "越界"},
         name_template="../../逃逸_{{姓名}}",
     )
     _ok(status, data)
     assert data["success"] == 1
     path = Path([i["path"] for i in data["items"] if i["kind"] == "ok"][0])
     assert path.is_relative_to(app_dir / "generated")
+    assert ".." not in path.name
     assert not (app_dir.parent / f"逃逸_越界.docx").exists()
 
 
@@ -684,7 +687,12 @@ def test_open_files_and_print_degrade(api):
     assert data["failed"] >= 1 or data.get("error")
 
 
-def test_legacy_backends_and_fake_convert(api):
+def test_legacy_backends_and_fake_convert(api, app_dir):
+    """老格式转换：没有 WPS/Office 时必须明确失败；有的机器 WPS 容错强，
+    会把假 .doc 当纯文本强行转出——这时产物必须是合法的 OOXML 包，
+    绝不能是空文件或坏文件却报成功。"""
+    import zipfile
+
     status, data = api.get("/api/legacy/backends")
     _ok(status, data)
     assert isinstance(data["backends"], dict)
@@ -697,7 +705,15 @@ def test_legacy_backends_and_fake_convert(api):
     })
     _ok(status, data)
     assert data["outcomes"]
-    assert data["outcomes"][0]["ok"] is False
+    out = data["outcomes"][0]
+    has_word = bool((api.get("/api/legacy/backends")[1].get("backends") or {}).get("word"))
+    if out["ok"]:
+        assert has_word, "没有 Word/WPS 后端却报告转换成功"
+        target = app_dir / "templates" / "_已转换" / "T09转换" / out["target"]
+        assert target.is_file() and target.stat().st_size > 0
+        assert zipfile.is_zipfile(target), "转换产物不是合法的 OOXML 包"
+    else:
+        assert out["message"], "失败时必须给出原因"
 
 
 # ---------------------------------------------------------------- 并发 / 批量规模
