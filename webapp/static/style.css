@@ -141,6 +141,9 @@ thead th{position:sticky;top:0;background:var(--card2);z-index:1;font-weight:600
 .roster-table .c-check{width:34px;text-align:center}
 .roster-table .c-check input{width:auto}
 .roster-table .c-status{width:70px}
+/* 操作列固定留白，否则「复制 / 删除」会被挤成上下两行 */
+.roster-table th:last-child,.roster-table td:last-child{width:104px;white-space:nowrap}
+.roster-table td:last-child .btn{white-space:nowrap}
 .rstat{font-size:11px;padding:2px 7px;border-radius:10px;background:var(--bg2);color:var(--muted)}
 .rstat.generated{background:rgba(63,174,106,.18);color:var(--ok)}
 .batch-gen-row{margin-top:10px;padding-top:10px;border-top:1px dashed var(--line)}
